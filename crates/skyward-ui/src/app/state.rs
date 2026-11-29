@@ -183,6 +183,12 @@ pub struct State {
     pub skyward_check: SkywardCheck,
     /// Updating Skyward, or how that last ended.
     pub skyward_job: Option<SkywardJob>,
+    /// KernelSU's modules, as the module page last read them.
+    pub modules: KernelSuModules,
+    /// The module whose `disable` file is being written, while it is.
+    pub module_busy: Option<String>,
+    /// Why the last module switch could not be written.
+    pub module_error: Option<String>,
     /// How fast data went over the network joined in the last second.
     pub traffic: Traffic,
 }
@@ -268,6 +274,9 @@ impl Default for State {
             show_password: false,
             skyward_check: SkywardCheck::Idle,
             skyward_job: None,
+            modules: KernelSuModules::Unread,
+            module_busy: None,
+            module_error: None,
             traffic: Traffic::default(),
         }
     }

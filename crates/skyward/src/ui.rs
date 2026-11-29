@@ -4,6 +4,7 @@ use crate::filework;
 use crate::haptics::Haptics;
 use crate::relabel;
 use crate::input::{monotonic_ms, Event, Inputs};
+use crate::kernelsu;
 use crate::merge;
 use crate::partwork;
 use crate::pty;
@@ -1261,6 +1262,9 @@ struct Pages<'a> {
     plugged: Option<Plugged>,
     seen: Option<String>,
     drive_at: Instant,
+    /// How far a computer had the port when it was last looked at, and when.
+    usb_was: Option<UsbLink>,
+    usb_at: Instant,
 }
 
 impl<'a> Pages<'a> {
@@ -1480,6 +1484,8 @@ impl<'a> Pages<'a> {
             plugged: None,
             seen: None,
             drive_at: Instant::now(),
+            usb_was: None,
+            usb_at: Instant::now(),
         })
     }
 
@@ -1628,6 +1634,22 @@ impl<'a> Pages<'a> {
             let (running, link) = fastboot_status()?;
             self.app.set_fastboot(running, link);
             self.port_at = Instant::now();
+        }
+        // A phone whose port was away long enough to sleep comes back with
+        // the gadget sometimes unwilling to answer a computer: put the
+        // functions back once the cable is in again.
+        if self.usb_at.elapsed().as_secs() >= 1 {
+            let link = usb_link()?;
+            if self.usb_was == Some(UsbLink::Unplugged)
+                && link == UsbLink::Connected
+                && !self.fastboot
+                && !self.sideloading
+                && let Err(e) = skyward_sys::usb::switch(skyward_sys::usb::resting(), USB_TIMEOUT)
+            {
+                skyward_sys::kmsg(&format!("the port did not come back after the cable did: {e:#}"))?;
+            }
+            self.usb_was = Some(link);
+            self.usb_at = Instant::now();
         }
         let (lit, shown) = self.show(now)?;
         self.wait(sleeper, uevents, now, lit, shown)?;
@@ -1886,6 +1908,9 @@ impl<'a> Pages<'a> {
             && !joining
             && !running
             && self.asked.is_none()
+            // A port left with adb on it is kept awake, so a cable put back
+            // after a long while finds adbd still behind it.
+            && !skyward_sys::usb::adb_configured()
             && usb_link()? != UsbLink::Connected)
     }
 
@@ -2586,6 +2611,20 @@ impl Pages<'_> {
                 return Ok(self.app.backup_deleted(deleted, now));
             }
             Effect::StopBackup => self.backuper.as_ref().context("there is no backup or restore to stop")?.stop(),
+            // The module page shows why a read failed, and the recovery
+            // carries on.
+            Effect::ReadModules => {
+                let read = kernelsu::read().map_err(|e| format!("{e:#}"));
+                self.app.set_modules(read);
+            }
+            Effect::SetModule { id, enabled } => {
+                if let Err(e) = kernelsu::set_enabled(&id, enabled) {
+                    self.app.module_failed(format!("{e:#}"));
+                } else {
+                    let read = kernelsu::read().map_err(|e| format!("{e:#}"));
+                    self.app.set_modules(read);
+                }
+            }
             Effect::ReadUpdate => {
                 let slot = self.info.slot.context("only an A/B phone has an update to merge")?;
                 // A merge followed tells where it stands itself.

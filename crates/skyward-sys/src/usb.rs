@@ -3,9 +3,9 @@
 //! beside it while file transfer is on.
 
 use crate::{prop, set_prop, wait_prop};
-use anyhow::{anyhow, ensure, Result};
 #[cfg(target_os = "android")]
 use anyhow::Context;
+use anyhow::{Result, anyhow, ensure};
 #[cfg(target_os = "android")]
 use std::fs;
 use std::path::Path;
@@ -44,13 +44,18 @@ fn self_setup() -> bool {
 /// for init to bind, and a recovery whose init did not make one keeps adb
 /// alone rather than losing both.
 fn mtp_available() -> bool {
-    Path::new("/config/usb_gadget/g1/functions/ffs.mtp").exists() && Path::new("/dev/usb-ffs/mtp").exists()
+    Path::new("/config/usb_gadget/g1/functions/ffs.mtp").exists()
+        && Path::new("/dev/usb-ffs/mtp").exists()
 }
 
 /// What the port offers while nothing else has it.
 pub fn resting() -> &'static str {
     if !self_setup() {
-        return if MTP.load(Ordering::Relaxed) { "mtp,adb" } else { "adb" };
+        return if MTP.load(Ordering::Relaxed) {
+            "mtp,adb"
+        } else {
+            "adb"
+        };
     }
     if MTP.load(Ordering::Relaxed) && mtp_available() {
         "mtp,adb"
@@ -73,7 +78,11 @@ pub fn set(config: &str, timeout: Duration) -> Result<()> {
     if config == "none" {
         let start = Instant::now();
         while !matches!(prop("init.svc.adbd").as_deref(), None | Some("stopped")) {
-            ensure!(start.elapsed() < timeout, "adbd still runs {} ms after the port went to none", timeout.as_millis());
+            ensure!(
+                start.elapsed() < timeout,
+                "adbd still runs {} ms after the port went to none",
+                timeout.as_millis()
+            );
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -85,9 +94,6 @@ pub fn set(config: &str, timeout: Duration) -> Result<()> {
 /// once the programs behind the new configuration are ready.
 pub fn switch(config: &str, timeout: Duration) -> Result<()> {
     set("none", timeout)?;
-    if !self_setup() {
-        return set(config, timeout);
-    }
     match set(config, timeout) {
         Ok(()) => Ok(()),
         Err(e) => {
@@ -99,13 +105,23 @@ pub fn switch(config: &str, timeout: Duration) -> Result<()> {
     }
 }
 
+/// Whether the port is configured with adb in the functions it offers.
+pub fn adb_configured() -> bool {
+    prop("sys.usb.state")
+        .unwrap_or_default()
+        .split(',')
+        .any(|function| function == "adb")
+}
+
 /// Whether the port is serving adb, not merely named as such: init runs
 /// adbd and adbd has opened its function. A configuration that stopped
-/// after naming adb leaves the state behind with nothing behind it.
+/// after naming adb leaves the state behind with nothing behind it. The
+/// port may rest as `mtp,adb`, which serves adb just as `adb` does.
 pub fn adb_ready() -> bool {
-    prop("sys.usb.state").as_deref() == Some("adb")
+    let ffs = prop("sys.usb.ffs.ready");
+    adb_configured()
         && prop("init.svc.adbd").as_deref() == Some("running")
-        && prop("sys.usb.ffs.ready").as_deref() == Some("1")
+        && (ffs.as_deref() == Some("1") || ffs.is_none())
 }
 
 /// Bring adb up, taking the port through "none" first when it is not
@@ -113,19 +129,14 @@ pub fn adb_ready() -> bool {
 /// asking for it with the function free matters more than init answering
 /// the step before in time.
 pub fn start_adb(timeout: Duration) -> Result<()> {
-    if !self_setup() {
-        // What the recovery always did: take a function of another kind
-        // off the port, then ask init for adb.
-        if prop("sys.usb.state").is_some_and(|s| s != "adb") {
-            set("none", timeout)?;
-        }
-        return set_prop("sys.usb.config", "adb");
-    }
     // An init that did not run its USB rules leaves no gadget for adbd to
-    // open and none for the port to be bound through. Make both here; a
-    // failure is told, and the rest of the start still gets its turn.
+    // open and none for the port to be bound through. Make both here on a
+    // phone whose recovery does that; a failure is told, and the rest of
+    // the start still gets its turn.
     #[cfg(target_os = "android")]
-    if let Err(e) = prepare_adb_port() {
+    if self_setup()
+        && let Err(e) = prepare_adb_port()
+    {
         let _ = crate::kmsg(&format!("adb port not prepared: {e:#}"));
     }
     if adb_ready() {
@@ -134,7 +145,11 @@ pub fn start_adb(timeout: Duration) -> Result<()> {
     // An adbd already on its way is given a moment to open its function
     // before the port is taken from it.
     if prop("init.svc.adbd").as_deref() == Some("running") {
-        let _ = wait_prop("sys.usb.ffs.ready", "1", timeout.min(Duration::from_secs(1)));
+        let _ = wait_prop(
+            "sys.usb.ffs.ready",
+            "1",
+            timeout.min(Duration::from_secs(1)),
+        );
         if adb_ready() {
             return Ok(());
         }
@@ -146,19 +161,22 @@ pub fn start_adb(timeout: Duration) -> Result<()> {
     {
         let _ = set_prop("sys.usb.controller", controller.as_str());
     }
+    // The state may name adb while nothing behind it runs; going through
+    // "none" is what starts adbd and binds the function afresh.
     let _ = set("none", timeout);
     if set("adb", timeout).is_ok() {
         return Ok(());
     }
     // The property actions may not have run: taking the port through
     // "none" took the function's link and state off, and nothing has put
-    // them back. Put them back, ask init for adbd itself, and bind the
-    // port here once adbd has opened its function.
+    // them back. Ask init for adbd itself, and on a recovery that makes the
+    // port, put the link back and bind it here once adbd has opened its
+    // function.
+    let _ = set_prop("ctl.start", "adbd");
+    let _ = wait_prop("sys.usb.ffs.ready", "1", timeout);
     #[cfg(target_os = "android")]
-    {
+    if self_setup() {
         let _ = prepare_gadget();
-        let _ = set_prop("ctl.start", "adbd");
-        let _ = wait_prop("sys.usb.ffs.ready", "1", timeout);
         if prop("sys.usb.ffs.ready").as_deref() == Some("1")
             && let Some(controller) = prop("sys.usb.controller")
         {
@@ -200,10 +218,20 @@ fn prepare_functionfs() -> Result<()> {
         return Ok(());
     }
     fs::create_dir_all(ADB_FFS).with_context(|| format!("make {ADB_FFS}"))?;
-    match skyward_block::mount::mount(Path::new("adb"), Path::new(ADB_FFS), "functionfs", &["uid=2000".into(), "gid=2000".into()]) {
+    match skyward_block::mount::mount(
+        Path::new("adb"),
+        Path::new(ADB_FFS),
+        "functionfs",
+        &["uid=2000".into(), "gid=2000".into()],
+    ) {
         Ok(()) => Ok(()),
         // It is mounted, only the table this boot keeps did not say so.
-        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.raw_os_error() == Some(libc::EBUSY)) => Ok(()),
+        Err(e)
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.raw_os_error() == Some(libc::EBUSY)) =>
+        {
+            Ok(())
+        }
         Err(e) => Err(e).with_context(|| format!("mount functionfs on {ADB_FFS}")),
     }
 }
@@ -213,7 +241,8 @@ fn prepare_functionfs() -> Result<()> {
 fn prepare_configfs() -> Result<()> {
     fs::create_dir_all("/config").with_context(|| "make /config")?;
     // Busy means it is mounted already, which is what is wanted.
-    let _ = skyward_block::mount::mount(Path::new("configfs"), Path::new("/config"), "configfs", &[]);
+    let _ =
+        skyward_block::mount::mount(Path::new("configfs"), Path::new("/config"), "configfs", &[]);
     Ok(())
 }
 
@@ -227,11 +256,17 @@ fn prepare_gadget() -> Result<()> {
     fs::write(format!("{GADGET}/idProduct"), "0xD001")?;
     fs::write(format!("{GADGET}/strings/0x409/manufacturer"), "vivo")?;
     fs::write(format!("{GADGET}/strings/0x409/product"), "vivo")?;
-    fs::write(format!("{GADGET}/strings/0x409/serialnumber"), prop("ro.serialno").unwrap_or_default())?;
+    fs::write(
+        format!("{GADGET}/strings/0x409/serialnumber"),
+        prop("ro.serialno").unwrap_or_default(),
+    )?;
     fs::create_dir_all(ADB_FUNCTION)?;
     fs::create_dir_all(format!("{GADGET}/configs/b.1/strings/0x409"))?;
     fs::write(format!("{GADGET}/configs/b.1/MaxPower"), "0x384")?;
-    fs::write(format!("{GADGET}/configs/b.1/strings/0x409/configuration"), "adb")?;
+    fs::write(
+        format!("{GADGET}/configs/b.1/strings/0x409/configuration"),
+        "adb",
+    )?;
     match fs::read_link(ADB_LINK) {
         Ok(target) if target == Path::new(ADB_FUNCTION) => {}
         _ => {

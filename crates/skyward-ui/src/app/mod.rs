@@ -44,6 +44,7 @@ mod input;
 mod install;
 mod keys;
 mod manager;
+mod modules;
 mod mount;
 mod nav;
 mod power;
@@ -67,6 +68,7 @@ pub use filesystem::*;
 pub use frame::*;
 pub use install::*;
 pub use manager::*;
+pub use modules::*;
 pub use mount::*;
 pub use prefs::*;
 pub use reboot::*;
@@ -111,6 +113,8 @@ pub enum Screen {
     BackupJob,
     /// Tools for the experienced: files, a terminal, the logs.
     Advanced,
+    /// KernelSU's modules under `/data/adb/modules`, on and off.
+    Modules,
     Files,
     /// One file, and what can be done with it.
     FileInfo,
@@ -376,6 +380,10 @@ pub enum Action {
     UpdateSkyward,
     /// Stop downloading the build.
     StopSkywardUpdate,
+    /// Read KernelSU's modules again.
+    RefreshModules,
+    /// Turn the module at this place in the list on or off.
+    ToggleModule(usize),
     /// A control whose work is not wired up yet; touching it says so.
     Unavailable(&'static str),
 }
@@ -573,6 +581,12 @@ pub enum Effect {
     /// [`App::skyward_ended`].
     UpdateSkyward(Build),
     StopSkywardUpdate,
+    /// Read the modules under `/data/adb/modules`, telling what it found
+    /// with [`App::set_modules`].
+    ReadModules,
+    /// Write or take away the `disable` file of the module `id`, telling
+    /// how it went with [`App::set_modules`] or [`App::module_failed`].
+    SetModule { id: String, enabled: bool },
     /// Merge the update that waits in the slot the phone runs from,
     /// telling how it goes with [`App::set_update`].
     Merge,

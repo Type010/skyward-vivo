@@ -1594,7 +1594,10 @@ fn layout(c: &Canvas, t: &Theme, f: &Fonts, r: &Row) -> Layout {
     };
     let text_max = card_w - text_x - (end + value_w);
     let title_lines = if one_line { vec![r.title.to_string()] } else { fitted(c, &f.heading, r.title, m.row_title_px, text_max) };
-    let sub_lines = r.sub.map(|s| wrap(c, &f.body, s, m.sub_px, text_max)).unwrap_or_default();
+    let sub_lines = r
+        .sub
+        .map(|s| s.lines().flat_map(|line| wrap(c, &f.body, line, m.sub_px, text_max)).collect())
+        .unwrap_or_default();
     let mut lay = Layout { text_x, text_max, title_lines, value_lines, value_w, value_max, sub_lines, h: 0.0 };
     lay.h = if lay.title_lines.len() == 1 && lay.sub_lines.is_empty() {
         if r.fan.is_some() {

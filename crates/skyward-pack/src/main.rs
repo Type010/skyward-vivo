@@ -1,4 +1,4 @@
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use sha2::{Digest, Sha256};
 use skyward_config::ramdisk as paths;
@@ -112,7 +112,9 @@ fn main() -> Result<()> {
         Cmd::List { image } => list(&image),
         Cmd::Cat { image, path } => {
             let rd = Ramdisk::decode(&BootImage::read(&image)?.ramdisk)?;
-            let e = rd.find(&path).with_context(|| format!("{path} is not in the ramdisk"))?;
+            let e = rd
+                .find(&path)
+                .with_context(|| format!("{path} is not in the ramdisk"))?;
             std::io::stdout().write_all(&e.data)?;
             Ok(())
         }
@@ -121,27 +123,51 @@ fn main() -> Result<()> {
             img.ramdisk = Ramdisk::decode(&img.ramdisk)?.encode()?;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Boot { kernel, ramdisk, out } => {
+        Cmd::Boot {
+            kernel,
+            ramdisk,
+            out,
+        } => {
             let mut img = BootImage::read(&ramdisk)?;
             img.kernel = BootImage::read(&kernel)?.kernel;
             write(&out, &img, &img.to_bytes()?)
         }
-        Cmd::Recovery { stock, binary, system_init, config, font, mono, mono_license, out } => {
+        Cmd::Recovery {
+            stock,
+            binary,
+            system_init,
+            config,
+            font,
+            mono,
+            mono_license,
+            out,
+        } => {
             let size = partition_size(&stock)?;
             let mut img = BootImage::read(&stock)?;
             let mut rd = Ramdisk::decode(&img.ramdisk)?;
             // A stock recovery ramdisk has no third-party tree; refuse to build
             // on top of another custom recovery.
-            if let Some(e) = rd.entries.iter().find(|e| e.name == "FFiles" || e.name.starts_with("twres")) {
-                anyhow::bail!("{} holds {}, which is not a stock recovery", stock.display(), e.name);
+            if let Some(e) = rd
+                .entries
+                .iter()
+                .find(|e| e.name == "FFiles" || e.name.starts_with("twres"))
+            {
+                anyhow::bail!(
+                    "{} holds {}, which is not a stock recovery",
+                    stock.display(),
+                    e.name
+                );
             }
-            let read = |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
+            let read =
+                |p: &PathBuf| std::fs::read(p).with_context(|| format!("read {}", p.display()));
             let device = skyward_config::DeviceConfig::load(&config)?;
             rd.replace(paths::RECOVERY, read(&binary)?)?;
             // Install scripts look for the commands a stock recovery lacks
             // among its programs, and its unzip there too, a link to ziptool
             // until it points here; the recovery binary is each of them.
-            let (_, recovery) = paths::RECOVERY.rsplit_once('/').expect("the recovery binary is in a folder");
+            let (_, recovery) = paths::RECOVERY
+                .rsplit_once('/')
+                .expect("the recovery binary is in a folder");
             for command in paths::COMMANDS {
                 rd.link(command, recovery)?;
             }
@@ -160,22 +186,48 @@ fn main() -> Result<()> {
                 .find(paths::PROP_DEFAULT)
                 .with_context(|| format!("{} is not in the ramdisk", paths::PROP_DEFAULT))?
                 .data;
-            rd.replace(paths::PROP_DEFAULT, recovery_props(stock_props, device.usb.self_setup && !device.device.ab))?;
+            let replace_props =
+                device.usb.replace_stock_props || (device.usb.self_setup && !device.device.ab);
+            rd.replace(
+                paths::PROP_DEFAULT,
+                recovery_props(stock_props, replace_props),
+            )?;
             img.ramdisk = rd.encode()?;
             let bytes = img.to_bytes()?;
-            write(&out, &img, &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes))?)
+            write(
+                &out,
+                &img,
+                &avb::footed(&bytes, "recovery", size, &Sha256::digest(&bytes))?,
+            )
         }
         Cmd::Stock { config, out } => {
-            let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
-            println!("version={}\npackage={}\nrecovery={}", stock.version, stock.package, stock.recovery);
+            let stock = skyward_config::DeviceConfig::load(&config)?
+                .stock
+                .with_context(|| format!("{} names no stock build", config.display()))?;
+            println!(
+                "version={}\npackage={}\nrecovery={}",
+                stock.version, stock.package, stock.recovery
+            );
             match out {
                 Some(out) => take_stock_recovery(&stock, &out),
                 None => Ok(()),
             }
         }
-        Cmd::Described { config, partitions, out } => {
-            let stock = skyward_config::DeviceConfig::load(&config)?.stock.with_context(|| format!("{} names no stock build", config.display()))?;
-            let partitions = if partitions.is_empty() { skyward_programs::phone::PARTITIONS.map(str::to_string).to_vec() } else { partitions };
+        Cmd::Described {
+            config,
+            partitions,
+            out,
+        } => {
+            let stock = skyward_config::DeviceConfig::load(&config)?
+                .stock
+                .with_context(|| format!("{} names no stock build", config.display()))?;
+            let partitions = if partitions.is_empty() {
+                skyward_programs::phone::PARTITIONS
+                    .map(str::to_string)
+                    .to_vec()
+            } else {
+                partitions
+            };
             described::take(&stock.package, &partitions, &out)
         }
     }
@@ -188,38 +240,75 @@ const RECOVERY: &str = "recovery";
 /// on its server, reading only what that partition takes of it, and write it
 /// to `out` once its SHA-256 is the one the configuration names.
 fn take_stock_recovery(stock: &skyward_config::Stock, out: &Path) -> Result<()> {
-    let parent = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent).with_context(|| format!("make {}", parent.display()))?;
     // Taken out beside where it goes, so it is moved there whole.
-    let work = tempfile::Builder::new().prefix(".stock").tempdir_in(parent).with_context(|| format!("make a folder in {}", parent.display()))?;
+    let work = tempfile::Builder::new()
+        .prefix(".stock")
+        .tempdir_in(parent)
+        .with_context(|| format!("make a folder in {}", parent.display()))?;
     let payload = match unpayload::Payload::open_url(&stock.package) {
         Ok(payload) => payload,
-        Err(e) if e.to_string().contains("no payload.bin") => return take_block_recovery(stock, out),
+        Err(e) if e.to_string().contains("no payload.bin") => {
+            return take_block_recovery(stock, out);
+        }
         Err(e) => return Err(e).with_context(|| format!("open {}", stock.package)),
     };
-    let options = unpayload::ExtractOptions { output_dir: work.path().to_path_buf(), partitions: vec![RECOVERY.into()], ..Default::default() };
+    let options = unpayload::ExtractOptions {
+        output_dir: work.path().to_path_buf(),
+        partitions: vec![RECOVERY.into()],
+        ..Default::default()
+    };
     let report = |event: unpayload::Event<'_>| match event {
         unpayload::Event::Started { partitions } => {
             for (name, bytes) in partitions {
                 println!("taking {name} out of the package: {bytes} bytes");
             }
         }
-        unpayload::Event::Extracted(image) => println!("took {} out: {} bytes", image.partition, image.size),
+        unpayload::Event::Extracted(image) => {
+            println!("took {} out: {} bytes", image.partition, image.size)
+        }
         unpayload::Event::Progress { .. } => {}
     };
-    let taken = payload.extract(&options, &report).with_context(|| format!("take {RECOVERY} out of {}", stock.package))?;
-    let image = taken.iter().find(|i| i.partition == RECOVERY).with_context(|| format!("{} holds no {RECOVERY} partition", stock.package))?;
-    let sum = hex::encode(image.sha256.as_deref().context("the package's own sum of the image was not checked")?);
-    ensure!(sum == stock.recovery, "the {RECOVERY} partition in {} has the SHA-256 {sum}, where the configuration names {}", stock.package, stock.recovery);
-    std::fs::rename(&image.path, out).with_context(|| format!("move {} to {}", image.path.display(), out.display()))?;
-    println!("wrote {} ({} bytes), its SHA-256 the one the configuration names", out.display(), image.size);
+    let taken = payload
+        .extract(&options, &report)
+        .with_context(|| format!("take {RECOVERY} out of {}", stock.package))?;
+    let image = taken
+        .iter()
+        .find(|i| i.partition == RECOVERY)
+        .with_context(|| format!("{} holds no {RECOVERY} partition", stock.package))?;
+    let sum = hex::encode(
+        image
+            .sha256
+            .as_deref()
+            .context("the package's own sum of the image was not checked")?,
+    );
+    ensure!(
+        sum == stock.recovery,
+        "the {RECOVERY} partition in {} has the SHA-256 {sum}, where the configuration names {}",
+        stock.package,
+        stock.recovery
+    );
+    std::fs::rename(&image.path, out)
+        .with_context(|| format!("move {} to {}", image.path.display(), out.display()))?;
+    println!(
+        "wrote {} ({} bytes), its SHA-256 the one the configuration names",
+        out.display(),
+        image.size
+    );
     Ok(())
 }
 
 /// Take the recovery partition out of a block OTA package: the ZIP holds
 /// `firmware-update/recovery.img` rather than a `payload.bin`.
 fn take_block_recovery(stock: &skyward_config::Stock, out: &Path) -> Result<()> {
-    println!("taking {RECOVERY} out of the block package {}", stock.package);
+    println!(
+        "taking {RECOVERY} out of the block package {}",
+        stock.package
+    );
     let bytes = remote::recovery(&stock.package, RECOVERY)?;
     let sum = hex::encode(Sha256::digest(&bytes));
     ensure!(
@@ -232,7 +321,11 @@ fn take_block_recovery(stock: &skyward_config::Stock, out: &Path) -> Result<()> 
         std::fs::create_dir_all(parent).with_context(|| format!("make {}", parent.display()))?;
     }
     std::fs::write(out, &bytes).with_context(|| format!("write {}", out.display()))?;
-    println!("wrote {} ({} bytes), its SHA-256 the one the configuration names", out.display(), bytes.len());
+    println!(
+        "wrote {} ({} bytes), its SHA-256 the one the configuration names",
+        out.display(),
+        bytes.len()
+    );
     Ok(())
 }
 
@@ -240,11 +333,16 @@ fn take_block_recovery(stock: &skyward_config::Stock, out: &Path) -> Result<()> 
 /// full update package hold it, which its AVB footer ends.
 fn partition_size(stock: &Path) -> Result<usize> {
     let mut file = File::open(stock).with_context(|| format!("open {}", stock.display()))?;
-    let size = file.metadata().with_context(|| format!("stat {}", stock.display()))?.len();
+    let size = file
+        .metadata()
+        .with_context(|| format!("stat {}", stock.display()))?
+        .len();
     let mut magic = [0u8; 4];
     if size >= 64 {
-        file.seek(SeekFrom::Start(size - 64)).with_context(|| format!("seek in {}", stock.display()))?;
-        file.read_exact(&mut magic).with_context(|| format!("read {}", stock.display()))?;
+        file.seek(SeekFrom::Start(size - 64))
+            .with_context(|| format!("seek in {}", stock.display()))?;
+        file.read_exact(&mut magic)
+            .with_context(|| format!("read {}", stock.display()))?;
     }
     ensure!(
         &magic == b"AVBf",
@@ -261,12 +359,21 @@ fn partition_size(stock: &Path) -> Result<usize> {
 /// build is running, and keys the installed system made are refused when
 /// they say the wrong one, so they are left out here for the recovery to
 /// fill in from the installed system once it has that mounted.
-const BUILD_VERSION: [&str; 3] = ["ro.build.version.release", "ro.build.version.security_patch", "ro.vendor.build.security_patch"];
+const BUILD_VERSION: [&str; 3] = [
+    "ro.build.version.release",
+    "ro.build.version.security_patch",
+    "ro.vendor.build.security_patch",
+];
 
 /// The properties the recovery sets for itself rather than taking from the
 /// stock recovery's file, where an init that keeps its first line would
 /// otherwise leave the stock values in place.
-const RECOVERY_PROPS: [&str; 4] = ["ro.secure", "ro.adb.secure", "ro.debuggable", "ro.ota.allow_downgrade"];
+const RECOVERY_PROPS: [&str; 4] = [
+    "ro.secure",
+    "ro.adb.secure",
+    "ro.debuggable",
+    "ro.ota.allow_downgrade",
+];
 
 /// The scheduling profiles a recovery's programs look up by name. A
 /// recovery's cgroup setup mounts no controllers, so of all a system's
@@ -302,7 +409,9 @@ fn recovery_props(stock: &[u8], self_setup: bool) -> Vec<u8> {
     if self_setup {
         props = without(&props, &RECOVERY_PROPS);
     }
-    props.extend_from_slice(b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n");
+    props.extend_from_slice(
+        b"\nro.secure=0\nro.adb.secure=0\nro.debuggable=1\nro.ota.allow_downgrade=true\n",
+    );
     props
 }
 
@@ -334,7 +443,14 @@ fn list(image: &Path) -> Result<()> {
     }
     let rd = Ramdisk::decode(&img.ramdisk)?;
     for e in &rd.entries {
-        println!("{:06o} {:>5}:{:<5} {:>10}  {}", e.mode, e.uid, e.gid, e.data.len(), e.name);
+        println!(
+            "{:06o} {:>5}:{:<5} {:>10}  {}",
+            e.mode,
+            e.uid,
+            e.gid,
+            e.data.len(),
+            e.name
+        );
     }
     println!("{} entries", rd.entries.len());
     Ok(())
@@ -351,9 +467,18 @@ ro.vendor.build.security_patch=2026-10-01\nro.vendor.build.security_patch_level=
         let out = without(props, &BUILD_VERSION);
         let text = String::from_utf8(out).expect("property files are text");
         assert!(!text.contains("ro.build.version.release=16"));
-        assert!(!text.contains("ro.vendor.build.security_patch=2026-10-01"), "the vendor partition's patch level is left out too");
-        assert!(text.contains("ro.build.version.release_or_codename=16"), "a longer name is left alone");
-        assert!(text.contains("ro.vendor.build.security_patch_level=1"), "a longer name is left alone");
+        assert!(
+            !text.contains("ro.vendor.build.security_patch=2026-10-01"),
+            "the vendor partition's patch level is left out too"
+        );
+        assert!(
+            text.contains("ro.build.version.release_or_codename=16"),
+            "a longer name is left alone"
+        );
+        assert!(
+            text.contains("ro.vendor.build.security_patch_level=1"),
+            "a longer name is left alone"
+        );
         assert!(text.contains("ro.build.id=TQ") && text.contains("ro.product.name=PD2254"));
     }
 
@@ -362,8 +487,16 @@ ro.vendor.build.security_patch=2026-10-01\nro.vendor.build.security_patch_level=
         let props = b"ro.secure=1\nro.adb.secure=1\nro.debuggable=0\nro.ota.allow_downgrade=false\nro.product.name=PD2217\n";
         let out = without(props, &[&BUILD_VERSION[..], &RECOVERY_PROPS[..]].concat());
         let text = String::from_utf8(out).expect("property files are text");
-        for line in ["ro.secure=", "ro.adb.secure=", "ro.debuggable=", "ro.ota.allow_downgrade="] {
-            assert!(!text.contains(line), "{line} is left for the pack to set alone");
+        for line in [
+            "ro.secure=",
+            "ro.adb.secure=",
+            "ro.debuggable=",
+            "ro.ota.allow_downgrade=",
+        ] {
+            assert!(
+                !text.contains(line),
+                "{line} is left for the pack to set alone"
+            );
         }
         assert!(text.contains("ro.product.name=PD2217"));
     }
@@ -371,18 +504,33 @@ ro.vendor.build.security_patch=2026-10-01\nro.vendor.build.security_patch_level=
     #[test]
     fn a_phone_that_sets_its_port_up_gets_the_stock_lines_taken_out_and_the_others_do_not() {
         let stock = b"ro.secure=1\nro.adb.secure=1\nro.debuggable=0\n";
-        let kept = String::from_utf8(recovery_props(stock, false)).expect("property files are text");
-        assert_eq!(kept.matches("ro.secure=").count(), 2, "the stock line stays and the recovery value follows it");
+        let kept =
+            String::from_utf8(recovery_props(stock, false)).expect("property files are text");
+        assert_eq!(
+            kept.matches("ro.secure=").count(),
+            2,
+            "the stock line stays and the recovery value follows it"
+        );
         let own = String::from_utf8(recovery_props(stock, true)).expect("property files are text");
-        assert_eq!(own.matches("ro.secure=").count(), 1, "the stock line is taken out first");
+        assert_eq!(
+            own.matches("ro.secure=").count(),
+            1,
+            "the stock line is taken out first"
+        );
         assert!(own.contains("ro.secure=0") && own.contains("ro.debuggable=1"));
     }
 
     #[test]
     fn the_profiles_name_all_the_recovery_asks_for() {
-        let profiles: serde_json::Value = serde_json::from_slice(TASK_PROFILES).expect("the profiles are JSON");
+        let profiles: serde_json::Value =
+            serde_json::from_slice(TASK_PROFILES).expect("the profiles are JSON");
         let names = |key: &str| -> Vec<String> {
-            profiles[key].as_array().expect("a list").iter().map(|p| p["Name"].as_str().expect("a name").to_string()).collect()
+            profiles[key]
+                .as_array()
+                .expect("a list")
+                .iter()
+                .map(|p| p["Name"].as_str().expect("a name").to_string())
+                .collect()
         };
         let (plain, aggregate) = (names("Profiles"), names("AggregateProfiles"));
         // What libprocessgroup asks for when a program sets its scheduling
@@ -405,12 +553,19 @@ ro.vendor.build.security_patch=2026-10-01\nro.vendor.build.security_patch_level=
             "ServiceCapacityLow",
         ];
         for name in asked {
-            assert!(plain.iter().chain(&aggregate).any(|n| n == name), "{name} is missing");
+            assert!(
+                plain.iter().chain(&aggregate).any(|n| n == name),
+                "{name} is missing"
+            );
         }
         for a in profiles["AggregateProfiles"].as_array().expect("a list") {
             for part in a["Profiles"].as_array().expect("a list") {
                 let part = part.as_str().expect("a name");
-                assert!(plain.iter().any(|n| n == part), "{} is made of {part}, which is not a profile", a["Name"]);
+                assert!(
+                    plain.iter().any(|n| n == part),
+                    "{} is made of {part}, which is not a profile",
+                    a["Name"]
+                );
             }
         }
     }
@@ -424,9 +579,15 @@ ro.vendor.build.security_patch=2026-10-01\nro.vendor.build.security_patch_level=
         std::fs::write(&path, &whole).unwrap();
         assert_eq!(partition_size(&path).unwrap(), 8192);
         std::fs::write(&path, &whole[..8000]).unwrap();
-        assert!(partition_size(&path).is_err(), "an image cut short of its partition's end");
+        assert!(
+            partition_size(&path).is_err(),
+            "an image cut short of its partition's end"
+        );
         std::fs::write(&path, b"AVBf").unwrap();
-        assert!(partition_size(&path).is_err(), "too short to end in a footer");
+        assert!(
+            partition_size(&path).is_err(),
+            "too short to end in a footer"
+        );
     }
 
     #[test]

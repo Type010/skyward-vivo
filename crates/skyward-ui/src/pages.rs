@@ -1,8 +1,10 @@
 use crate::app::{
     Action, BackupAt, BackupEnd, BackupJob, ClashChoice, Confirm, Damage, Data, Dock, EraseStop, Field, FileKind,
-    FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, HeroArt, Hit, Install, JobEnd, Keys, Pick, Place, Region, Rows,
-    Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
-    ADDABLE, BACKUP_PARTS, DATA_PART, DATA_PARTITION, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF, TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, starting,
+    FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, HeroArt, Hit, Install, JobEnd, Keys, KernelSuModule,
+    KernelSuModules, Pick, Place, Region, Rows, Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source,
+    State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
+    ADDABLE, BACKUP_PARTS, DATA_OPENING, DATA_PART, DATA_PARTITION, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF, TARGETS,
+    TIME_ZONES, UTC, WIPES, installs, listed, starting,
 };
 use crate::canvas::Canvas;
 use crate::color::Rgba;
@@ -79,6 +81,7 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::RestoreBackup => restore_backup(cx),
         Screen::BackupJob => backup_job(cx),
         Screen::Advanced => advanced(cx),
+        Screen::Modules => modules(cx),
         Screen::Files => files(cx),
         Screen::FileInfo => file_info(cx),
         Screen::Permissions => permissions(cx),
@@ -1888,6 +1891,7 @@ pub fn advanced(cx: &Ctx) -> Frame {
         Row::new(l.pick(texts::page::RELABEL)).icon(PURPLE, Icon::Shield),
         Row::new(l.pick(texts::page::FILESYSTEMS)).icon(RED, Icon::Mount),
         Row::new(l.pick(texts::page::LOGS)).icon(ORANGE, Icon::Log),
+        Row::new(modules_word(l)).icon(PURPLE, Icon::Shield),
         Row::new(l.pick(texts::page::UPDATE)).icon(GREEN, Icon::Layers).trail(Trail::Value(update_value(cx))),
     ]);
     let out = hits(&tools.rows, &[
@@ -1896,9 +1900,130 @@ pub fn advanced(cx: &Ctx) -> Frame {
         Action::Open(Screen::Relabel),
         Action::Open(Screen::Filesystems),
         Action::Open(Screen::Logs),
+        Action::Open(Screen::Modules),
         Action::Open(Screen::Update),
     ]);
     Frame::new(t, c, out, l.pick(texts::page::ADVANCED), top)
+}
+
+fn modules_word(l: Lang) -> &'static str {
+    l.among("模块管理", "模組管理", "Modules")
+}
+
+/// KernelSU's modules under `/data/adb/modules`, each with the switch that
+/// writes or takes away its `disable` file.
+pub fn modules(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let title = modules_word(l);
+    let open = matches!(s.data, Data::Open | Data::Locked { .. });
+    if !open {
+        let mut y = widgets::paragraph(
+            &mut c,
+            t,
+            f,
+            top,
+            l.among(
+                "KernelSU 模块位于 /data/adb/modules。请先打开 data 分区，再管理模块。",
+                "KernelSU 模組位於 /data/adb/modules。請先開啟 data 分割區，再管理模組。",
+                "KernelSU's modules live in /data/adb/modules. Open the data partition first.",
+            ),
+        );
+        let why = match s.data {
+            Data::Opening => Some(l.pick(DATA_OPENING)),
+            Data::Erased => Some(l.pick(texts::data::ERASED)),
+            Data::Closed | Data::Failed(_) => Some(l.pick(texts::toast::OPEN_DATA_FIRST)),
+            Data::Open | Data::Locked { .. } => None,
+        };
+        if let Some(why) = why {
+            y = widgets::footnote(&mut c, t, f, y, why);
+        }
+        let open = widgets::list(
+            &mut c,
+            t,
+            f,
+            y,
+            &[Row::new(l.pick(texts::page::DECRYPT)).icon(BLUE, Icon::Lock).trail(Trail::Arrow)],
+        );
+        out.extend(hits(&open.rows, &[Action::Open(Screen::Decrypt)]));
+        return Frame::new(t, fit(c, t, open.bottom), out, title, top);
+    }
+
+    let mut y = top;
+    match &s.modules {
+        KernelSuModules::Unread => {}
+        KernelSuModules::Loading => {
+            let row = Row::new(l.among("正在读取模块", "正在讀取模組", "Reading modules")).trail(Trail::None);
+            y = widgets::list(&mut c, t, f, y, &[row]).bottom;
+        }
+        KernelSuModules::Failed(why) => {
+            y = widgets::footnote(&mut c, t, f, y, why);
+        }
+        KernelSuModules::Listed(modules) if modules.is_empty() => {
+            y = widgets::footnote(
+                &mut c,
+                t,
+                f,
+                y,
+                l.among("没有找到 KernelSU 模块", "找不到 KernelSU 模組", "No KernelSU modules found"),
+            );
+        }
+        KernelSuModules::Listed(modules) => {
+            let subs: Vec<String> = modules.iter().map(module_subtitle).collect();
+            let rows: Vec<Row> = modules
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    let busy = s.module_busy.as_deref() == Some(m.id.as_str());
+                    let trail = if busy {
+                        Trail::Text(l.among("处理中", "處理中", "Working"))
+                    } else if m.remove {
+                        Trail::Text(l.among("下次启动时移除", "下次啟動時移除", "Remove on next start"))
+                    } else {
+                        Trail::Switch(m.enabled)
+                    };
+                    let mut row = Row::new(m.name.as_str()).trail(trail);
+                    if !subs[i].is_empty() {
+                        row = row.subtitle(subs[i].as_str());
+                    }
+                    row
+                })
+                .collect();
+            let block = widgets::list(&mut c, t, f, y, &rows);
+            let actions: Vec<Action> = (0..modules.len()).map(Action::ToggleModule).collect();
+            out.extend(hits(&block.rows, &actions));
+            y = block.bottom;
+        }
+    }
+    let y = widgets::section(&mut c, t, f, y, l.among("操作", "操作", "Actions"));
+    let refresh = Row::new(l.among("刷新", "重新整理", "Refresh")).icon(SLATE, Icon::Restore).trail(Trail::None);
+    let block = widgets::list(&mut c, t, f, y, &[refresh]);
+    out.extend(hits(&block.rows, &[Action::RefreshModules]));
+    let mut y = block.bottom;
+    if let Some(why) = &s.module_error {
+        y = widgets::footnote(&mut c, t, f, y, why);
+    }
+    Frame::new(t, fit(c, t, y), out, title, top)
+}
+
+fn module_subtitle(module: &KernelSuModule) -> String {
+    let mut text = Vec::new();
+    if !module.version.is_empty() {
+        text.push(module.version.clone());
+    }
+    if !module.author.is_empty() {
+        text.push(module.author.clone());
+    }
+    let mut out = text.join(" ");
+    if !module.description.is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&module.description);
+    }
+    out
 }
 
 /// Giving the data partition's files the SELinux labels the installed

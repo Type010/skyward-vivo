@@ -10,6 +10,12 @@ ab = true
 soc = { hans = "第二代骁龙®8移动平台", hant = "Snapdragon® 8 Gen 2 行動平台", en = "Snapdragon® 8 Gen 2 Mobile Platform" }
 os_version_prop = "ro.vivo.build.version.incremental"
 
+[usb]
+# The stock property file keeps adbd secure; after the data partition is
+# erased no authorized key is left, so the recovery's own values replace
+# the stock lines instead of following them.
+replace_stock_props = true
+
 [firmware]
 # The modem partition carries the WLAN firmware and board data.
 partition = "modem"

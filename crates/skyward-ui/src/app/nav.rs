@@ -269,6 +269,10 @@ impl App {
         match self.screen() {
             Screen::Restore => fx.push(self.find_backups()),
             Screen::Filesystem | Screen::Filesystems if left == Screen::PartWork => fx.push(Effect::ReadFilesystems),
+            Screen::Modules if matches!(self.state.data, Data::Open | Data::Locked { .. }) => {
+                self.modules_loading();
+                fx.push(Effect::ReadModules);
+            }
             _ => {}
         }
         fx
@@ -306,6 +310,12 @@ impl App {
                 }
             }
             Screen::Decrypt if matches!(self.state.data, Data::Closed | Data::Failed(_)) => self.open_data(),
+            // KernelSU's modules are read as the page opens, where the data
+            // partition's device-encrypted files are in reach.
+            Screen::Modules if matches!(self.state.data, Data::Open | Data::Locked { .. }) => {
+                self.modules_loading();
+                vec![Effect::ReadModules]
+            }
             // Read where an update the system installed stands as it opens.
             Screen::Update => vec![Effect::ReadUpdate],
             // Skyward's own page asks GitHub the same way.

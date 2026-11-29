@@ -528,6 +528,19 @@ impl App {
                     return vec![Effect::StopSkywardUpdate];
                 }
             }
+            // KernelSU's modules live in the data partition's device-encrypted
+            // `/data/adb`, which opens with the partition itself; the users'
+            // own files need not be unlocked for them.
+            Action::RefreshModules => match self.state.data {
+                Data::Open | Data::Locked { .. } => {
+                    self.modules_loading();
+                    return vec![Effect::ReadModules];
+                }
+                Data::Opening => self.say(l.pick(DATA_OPENING), now),
+                Data::Erased => self.say(l.pick(DATA_ERASED), now),
+                Data::Closed | Data::Failed(_) => self.say(l.pick(texts::toast::OPEN_DATA_FIRST), now),
+            },
+            Action::ToggleModule(i) => return self.toggle_module(i, now),
             Action::Unavailable(text) => self.say(text, now),
         }
         Vec::new()
