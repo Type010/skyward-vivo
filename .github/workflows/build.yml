@@ -1,9 +1,10 @@
-name: Build
+name: Build and release
 
 # Every push is linted and tested, and the recovery is built for each
 # device whose [device] brand is vivo, each image zipped. A tag starting
 # with v publishes those zips as a release, each shown as the phone it is
 # for. Run by hand, it can build for one device alone.
+run-name: "${{ github.ref_type == 'tag' && format('Release {0}', github.ref_name) || format('Build {0}', github.ref_name) }}"
 on:
   push:
     branches: ["**"]
@@ -44,6 +45,19 @@ jobs:
             echo "::error::the tag is $GITHUB_REF_NAME, and the workspace builds version $version"
             exit 1
           fi
+      - name: Check that the tag has standard release notes
+        run: |
+          notes=".github/release-notes/$GITHUB_REF_NAME.md"
+          if [ ! -f "$notes" ]; then
+            echo "::error::missing release notes: $notes"
+            exit 1
+          fi
+          for heading in "### 更新内容" "### 下载" "### 完整变更"; do
+            if ! grep -qxF "$heading" "$notes"; then
+              echo "::error::$notes has no \"$heading\""
+              exit 1
+            fi
+          done
 
   check:
     name: Lint and test
@@ -230,29 +244,13 @@ jobs:
           done < <(jq -r '.[]' <<< "$DEVICES")
 
           title="Skyward-vivo ${GITHUB_REF_NAME#v}"
-          previous=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
-          if [ -n "$previous" ]; then
-            changes=$(git log --no-merges --pretty='- %s' "$previous..$GITHUB_REF_NAME")
-            compare="### 完整变更
-
-          https://github.com/${GH_REPO}/compare/${previous}...${GITHUB_REF_NAME}"
-          else
-            changes=$(git log --no-merges --pretty='- %s' "$GITHUB_REF_NAME")
-            compare=""
+          # Every release says what changed in a file of its own, in the
+          # same shape as the releases before it; a tag without one
+          # publishes nothing.
+          notes_file=".github/release-notes/${GITHUB_REF_NAME}.md"
+          if [ ! -f "$notes_file" ]; then
+            echo "::error::missing release notes: $notes_file"
+            exit 1
           fi
-          notes=$(printf '## Skyward-vivo %s
-
-          设备：%s
-          基于 Skyward v0.5.0。
-
-          ### 更新内容
-
-          %s
-
-          ### 升级说明
-
-          - 刷入前请解锁 bootloader 并备份数据。
-
-          %s
-          ' "${GITHUB_REF_NAME#v}" "$device_label" "$changes" "$compare")
+          notes=$(cat "$notes_file")
           gh release create "$GITHUB_REF_NAME" --title "$title" --notes "$notes" "${zips[@]}" images/SHA256SUMS
