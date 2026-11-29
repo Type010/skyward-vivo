@@ -22,6 +22,11 @@ const VERSION: &str = "1";
 const FN_VERSION: &str = "version";
 const FN_ENCRYPTED_KEY: &str = "encrypted_key";
 const FN_KEY_BLOB: &str = "keymaster_key_blob";
+/// Android's vold writes the blob it upgraded for the firmware running now
+/// beside the old one: this name for the metadata key, and the one below
+/// for a user's own key.
+const FN_KEY_BLOB_UPGRADED: &str = "upgraded_file";
+const FN_KEY_BLOB_UPGRADED_STORAGE: &str = "keymaster_key_blob_upgraded";
 const FN_SECDISCARDABLE: &str = "secdiscardable";
 const FN_STRETCHING: &str = "stretching";
 
@@ -76,9 +81,15 @@ impl StoredKey {
             true => hash_with_prefix(SECDISCARDABLE_PREFIX, &read(FN_SECDISCARDABLE)?),
             false => Vec::new(),
         };
-        let key_blob = match dir.join(FN_KEY_BLOB).exists() {
-            true => Some(read(FN_KEY_BLOB)?),
-            false => None,
+        // A blob vold upgraded for the firmware running now is the one the
+        // key service will take; the old blob beside it is only for a
+        // firmware that has not upgraded it yet.
+        let key_blob = match [FN_KEY_BLOB_UPGRADED, FN_KEY_BLOB_UPGRADED_STORAGE, FN_KEY_BLOB]
+            .into_iter()
+            .find(|name| dir.join(name).exists())
+        {
+            Some(name) => Some(read(name)?),
+            None => None,
         };
         Ok(StoredKey { encrypted: read(FN_ENCRYPTED_KEY)?, key_blob, secdiscardable_hash })
     }
