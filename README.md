@@ -14,9 +14,12 @@ bootloader，可能导致数据丢失或设备无法启动；请先备份，并�
 | 设备 | 型号 | 平台 | 屏幕 | 分区 | 测试原厂版本 |
 | --- | --- | --- | --- | --- | --- |
 | vivo iQOO 11 Pro | V2254A | SM8550 | 1440x3200 | A/B + dynamic | PD2254_A_16.3.12.2.W10.V000L1 |
-| vivo iQOO 10（初步适配） | V2217A | SM8475 | 1080x2400 | 单槽 + dynamic | PD2217_A_16.5.17.1.W10.V000L1 |
+| vivo iQOO 11S | V2304A | SM8550 | 1440x3200 | A/B + dynamic | PD2304_A_16.3.13.5.W10.V000L1 |
+| vivo iQOO 11 | V2243A | SM8550 | 1440x3200 | A/B + dynamic | PD2243_A_16.3.13.1.W10.V000L1 |
+| vivo X90 Pro+ | V2227A | SM8550 | 1440x3200 | A/B + dynamic | PD2227_A_16.3.14.0.W10.V000L1 |
+| vivo iQOO 10 | V2217A | SM8475 | 1080x2400 | 单槽 + dynamic | PD2217_A_16.5.17.1.W10.V000L1 |
 
-当前基于上游 **v0.5.0**，本仓库版本 **1.1.0**。设备配置放在
+当前基于上游 **v0.5.0**，本仓库版本 **2.0.0**。设备配置放在
 `devices/<codename>.toml`，按机型代号命名。
 
 ## 已实现的 vivo 改造
@@ -35,6 +38,8 @@ bootloader，可能导致数据丢失或设备无法启动；请先备份，并�
 - 完整 vivo 全量包：识别主 payload、OEM/VGC 子包和 `dyn` 动态应用包，
   按设备属性自动匹配；匹配不唯一时拒绝安装。
 - 更新后按需保留并回刷 recovery，处理 A/B 槽位和合并标志。
+- 支持无 A/B 分区的单槽机型，按 recovery 的 USB 初始化方式建立 ADB。
+- 高级设置可读取 `/data/adb/modules`，查看并启用或禁用 KernelSU 模块。
 - fastbootd 使用原厂 USB gadget 配置启动，不再依赖 EDL 重启。
 
 ## 构建
