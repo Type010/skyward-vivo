@@ -219,13 +219,9 @@ impl<'a> KeyMint<'a> {
                 // The phone's firmware has moved on since this key was
                 // made. Renewing it gives a key for the firmware running
                 // now; the one on disk is left as it is, so nothing of the
-                // phone's own is changed by reading it here. Renewal takes
-                // only what the key is bound to: the nonce and the other
-                // operation parameters belong to the decryption that
-                // follows, and a service that checks them turns the
-                // renewal down as an invalid argument.
+                // phone's own is changed by reading it here.
                 let renewed = self
-                    .upgrade(key_blob, |call| Self::upgrade_params(call, app_id))
+                    .upgrade(key_blob, |call| Self::gcm_params(call, app_id, nonce))
                     .context("renew the key for the firmware running now")?;
                 self.begin(&renewed, app_id, nonce, note)?
             }
@@ -255,17 +251,6 @@ impl<'a> KeyMint<'a> {
         }
         parameter(call, TAG_NONCE, Value::Blob(nonce));
         parameter(call, TAG_PURPOSE, Value::Enum(VALUE_KEY_PURPOSE, PURPOSE_DECRYPT));
-    }
-
-    /// What a renewal of an AES-GCM key takes: the binding the key was made
-    /// with, and nothing of the operation that asked for it. The nonce is
-    /// part of that operation, not of the key, and is named when the
-    /// renewed key is used.
-    fn upgrade_params(call: &mut Parcel, app_id: &[u8]) {
-        call.i32(if app_id.is_empty() { 0 } else { 1 });
-        if !app_id.is_empty() {
-            parameter(call, TAG_APPLICATION_ID, Value::Blob(app_id));
-        }
     }
 
     /// Open a decryption with the key service and keep hold of it.
