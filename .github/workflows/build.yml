@@ -1,14 +1,20 @@
-name: Build and release
+name: Build
 
-# Every push is linted and tested, and the recovery is built for each
-# device whose [device] brand is vivo, each image zipped. A tag starting
-# with v publishes those zips as a release, each shown as the phone it is
-# for. Run by hand, it can build for one device alone.
+# A push to a branch is linted and tested. A tag starting with v builds
+# each vivo device's recovery, zips it, and publishes the zips as a
+# release; a manual run builds the devices without publishing. Pure
+# documentation changes start nothing.
 run-name: "${{ github.ref_type == 'tag' && format('Release {0}', github.ref_name) || format('Build {0}', github.ref_name) }}"
 on:
   push:
     branches: ["**"]
     tags: ["v*"]
+    paths-ignore:
+      - "*.md"
+      - "**/*.md"
+      - "assets/**"
+      - ".github/release-notes/**"
+      - "LICENSE"
   workflow_dispatch:
     inputs:
       device:
@@ -74,6 +80,7 @@ jobs:
 
   tools:
     name: Build the recovery service and the packer
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -102,6 +109,7 @@ jobs:
 
   devices:
     name: List the devices
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     outputs:
       devices: ${{ steps.list.outputs.devices }}
@@ -132,6 +140,7 @@ jobs:
 
   recovery:
     name: Recovery for ${{ matrix.device }}
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     needs: [tools, devices]
     runs-on: ubuntu-24.04
     strategy:
