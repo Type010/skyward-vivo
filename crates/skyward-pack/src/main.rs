@@ -186,8 +186,7 @@ fn main() -> Result<()> {
                 .find(paths::PROP_DEFAULT)
                 .with_context(|| format!("{} is not in the ramdisk", paths::PROP_DEFAULT))?
                 .data;
-            let replace_props =
-                device.usb.replace_stock_props || (device.usb.self_setup && !device.device.ab);
+            let replace_props = device.usb.replace_stock_props;
             rd.replace(
                 paths::PROP_DEFAULT,
                 recovery_props(stock_props, replace_props),
@@ -404,9 +403,9 @@ fn without(props: &[u8], names: &[&str]) -> Vec<u8> {
 /// always have. update_engine refuses a package built before the recovery
 /// itself unless both of the last two are set; the recovery checks packages
 /// against the installed system instead.
-fn recovery_props(stock: &[u8], self_setup: bool) -> Vec<u8> {
+fn recovery_props(stock: &[u8], replace: bool) -> Vec<u8> {
     let mut props = without(stock, &BUILD_VERSION);
-    if self_setup {
+    if replace {
         props = without(&props, &RECOVERY_PROPS);
     }
     props.extend_from_slice(
@@ -484,7 +483,7 @@ ro.vendor.build.security_patch=2026-10-01\nro.vendor.build.security_patch_level=
 
     #[test]
     fn the_recovery_properties_replace_the_stock_ones_rather_than_follow_them() {
-        let props = b"ro.secure=1\nro.adb.secure=1\nro.debuggable=0\nro.ota.allow_downgrade=false\nro.product.name=PD2217\n";
+        let props = b"ro.secure=1\nro.adb.secure=1\nro.debuggable=0\nro.ota.allow_downgrade=false\nro.product.name=PD2254\n";
         let out = without(props, &[&BUILD_VERSION[..], &RECOVERY_PROPS[..]].concat());
         let text = String::from_utf8(out).expect("property files are text");
         for line in [
@@ -498,7 +497,7 @@ ro.vendor.build.security_patch=2026-10-01\nro.vendor.build.security_patch_level=
                 "{line} is left for the pack to set alone"
             );
         }
-        assert!(text.contains("ro.product.name=PD2217"));
+        assert!(text.contains("ro.product.name=PD2254"));
     }
 
     #[test]

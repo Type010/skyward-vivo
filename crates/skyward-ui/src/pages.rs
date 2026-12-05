@@ -1,10 +1,10 @@
 use crate::app::{
-    Action, BackupAt, BackupEnd, BackupJob, ClashChoice, Confirm, Damage, Data, Dock, EraseStop, Field, FileKind,
-    FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, HeroArt, Hit, Install, JobEnd, Keys, KernelSuModule,
-    KernelSuModules, Pick, Place, Region, Rows, Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source,
-    State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
-    ADDABLE, BACKUP_PARTS, DATA_OPENING, DATA_PART, DATA_PARTITION, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF, TARGETS,
-    TIME_ZONES, UTC, WIPES, installs, listed, starting,
+    Action, BackupAt, BackupEnd, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field,
+    FileKind, FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keys,
+    KernelSuModule, KernelSuModules, Pick, Place, Region, Rows, Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage,
+    Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
+    ADDABLE, BACKUP_PARTS, DATA_OPENING, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF,
+    TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, starting,
 };
 use crate::canvas::Canvas;
 use crate::color::Rgba;
@@ -96,6 +96,7 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::TimeZones(region) => time_zones(cx, region),
         Screen::Logs => logs(cx),
         Screen::Update => update(cx),
+        Screen::UpdateNotes => update_details(cx),
         Screen::SkywardUpdate => skyward_update(cx),
         Screen::License => license(cx),
         Screen::FontLicense => font_license(cx),
@@ -282,17 +283,23 @@ pub fn home(cx: &Ctx) -> Frame {
     ]));
     y = tools.bottom + t.m.card_gap;
     let target = l.pick(REBOOT_TARGETS[cx.state.reboot].0);
+    let mut update = Row::new(l.pick(texts::page::UPDATE)).icon(BLUE, Icon::Layers);
+    if let Some(value) = system_update_value(cx) {
+        update = update.trail(Trail::Value(value));
+    }
     let system = widgets::list(&mut c, t, f, y, &[
         Row::new(l.pick(texts::page::WIPE)).icon(RED, Icon::Wipe),
         Row::new(l.pick(texts::page::ADVANCED)).icon(SLATE, Icon::More),
         Row::new(l.pick(texts::page::SETTINGS)).icon(SLATE, Icon::Gear),
         Row::new(l.pick(texts::page::REBOOT)).icon(ORANGE, Icon::Power).trail(Trail::Value(target)),
+        update,
     ]);
     out.extend(hits(&system.rows, &[
         Action::Open(Screen::Wipe),
         Action::Open(Screen::Advanced),
         Action::Open(Screen::Settings),
         Action::Open(Screen::Reboot),
+        Action::Open(Screen::Update),
     ]));
     // However little it holds, the page scrolls far enough to fold its bar
     // away.
@@ -312,6 +319,28 @@ fn systems_value(cx: &Ctx) -> Option<String> {
         }),
         _ => None,
     }
+}
+
+/// What the home page says beside its system update entry: a check under
+/// way, a newer version found, or the latest already installed.
+fn system_update_value(cx: &Ctx) -> Option<&'static str> {
+    let l = cx.state.lang;
+    match &cx.state.check {
+        Check::Asking => Some(l.pick(texts::update::CHECKING)),
+        Check::Answered(Some(patch)) if newer_than_installed(cx.info.os_version.as_deref(), patch) => {
+            Some(l.pick(texts::update::NEW_VERSION))
+        }
+        Check::Answered(_) => Some(l.pick(texts::update::UP_TO_DATE)),
+        Check::Failed(_) | Check::Idle => None,
+    }
+}
+
+/// Whether `patch`'s version differs from the installed build, whose name
+/// may carry the model prefix and the package suffix.
+fn newer_than_installed(installed: Option<&str>, patch: &skyward_net::vivo_ota::Patch) -> bool {
+    installed.is_none_or(|version| {
+        skyward_net::vivo_ota::software(version) != skyward_net::vivo_ota::software(&patch.version)
+    })
 }
 
 /// What the advanced page says beside its system update entry: where an
@@ -503,6 +532,11 @@ fn about_cards(cx: &Ctx, c: &mut Canvas) -> (Vec<Hit>, f32, f32) {
         Fact { title: l.pick(texts::specs::MODEL), value: i.model.clone(), link: false },
         Fact { title: l.pick(texts::specs::STORAGE), value: storage, link: true },
     ];
+    if let Some(serial) = &cx.state.serial {
+        facts.push(Fact { title: "SN", value: serial.clone(), link: false });
+    } else {
+        facts.push(Fact { title: "SN", value: l.pick(texts::common::UNREADABLE).to_string(), link: false });
+    }
     if let Some(v) = &i.os_version {
         facts.push(Fact { title: l.pick(texts::specs::OS_VERSION), value: v.clone(), link: false });
     }
@@ -2329,6 +2363,13 @@ pub fn update(cx: &Ctx) -> Frame {
         y = widgets::section_first(&mut c, t, f, y, l.pick(texts::common::THIS_PHONE));
         y = widgets::info_card(&mut c, t, f, y, &[(l.pick(texts::update::CURRENT_VERSION), v.clone())]);
     }
+    let online_update = l.pick(texts::update::ONLINE);
+    y = if y == top {
+        widgets::section_first(&mut c, t, f, y, online_update)
+    } else {
+        widgets::section(&mut c, t, f, y, online_update)
+    };
+    y = online(&mut c, cx, y, &mut out);
     let next = match &s.boot_slots {
         Some(Ok(slots)) => Some(slots.active),
         _ => None,
@@ -2354,6 +2395,144 @@ pub fn update(cx: &Ctx) -> Frame {
         y = widgets::footnote(&mut c, t, f, track.y + track.h, l.pick(texts::update::CANT_GO_BACK));
     }
     Frame::new(t, fit(c, t, y), out, l.pick(texts::page::UPDATE), top)
+}
+
+/// The server's own page of what the newest system changes, on a page of
+/// its own opened from the update page.
+pub fn update_details(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let top = t.m.content_top;
+    let y = match &s.update_detail {
+        Some(Ok(detail)) => update_notes(&mut c, t, f, l, top, detail),
+        Some(Err(why)) => widgets::footnote(&mut c, t, f, top, why),
+        None => widgets::footnote(&mut c, t, f, top, l.pick(texts::common::UNREADABLE)),
+    };
+    Frame::new(t, fit(c, t, y), Vec::new(), l.pick(texts::update::DETAILS), top)
+}
+
+/// Asking the update server for the newest system, then its full package:
+/// downloading it, how far that has come, and installing it once it is
+/// whole; then what to note before installing it.
+fn online(c: &mut Canvas, cx: &Ctx, y: f32, out: &mut Vec<Hit>) -> f32 {
+    let (t, f, s, i, l) = (cx.t, cx.f, cx.state, cx.info, cx.state.lang);
+    let patch = match &s.check {
+        Check::Asking => {
+            return widgets::list(c, t, f, y, &[Row::new(l.pick(texts::update::CHECKING)).trail(Trail::None)]).bottom;
+        }
+        Check::Answered(Some(patch)) => patch,
+        other => {
+            let mut row = Row::new(l.pick(texts::update::CHECK));
+            if !s.online() {
+                row = row.subtitle(l.pick(texts::update::WLAN_FIRST));
+            }
+            let check = widgets::list(c, t, f, y, &[row]);
+            out.extend(hits(&check.rows, &[Action::CheckUpdate]));
+            return match other {
+                Check::Failed(why) => widgets::footnote(c, t, f, check.bottom, &fmt::unanswered(l, why)),
+                Check::Answered(None) => widgets::footnote(c, t, f, check.bottom, l.pick(texts::update::UP_TO_DATE)),
+                _ => check.bottom,
+            };
+        }
+    };
+    let newer = newer_than_installed(i.os_version.as_deref(), patch);
+    let title = if newer {
+        texts::update::new_version_named(l, &patch.version)
+    } else {
+        l.pick(texts::update::UP_TO_DATE).to_string()
+    };
+    let size = fmt::file_size(patch.size);
+    let subtitle = if newer {
+        size
+    } else {
+        format!("{} · {size}", patch.version)
+    };
+    let mut y = widgets::list(c, t, f, y, &[Row::new(&title).icon(GREEN, Icon::Layers).subtitle(&subtitle).trail(Trail::None)]).bottom;
+    match (&s.download, s.have) {
+        (Some(job), _) if job.outcome.is_none() => {
+            let (heading, detail, share) = match job.progress {
+                None => (l.pick(texts::installing::GETTING_READY), String::new(), None),
+                Some(p) => downloaded(l, p, job.rate),
+            };
+            y = widgets::progress_card(c, t, f, y + t.m.card_gap, heading, &detail, share);
+            let label = l.pick(if job.stopping { texts::update::PAUSING } else { texts::update::PAUSE });
+            let stop = widgets::list(c, t, f, y + t.m.card_gap, &[Row::new(label).trail(Trail::None)]);
+            if !job.stopping {
+                out.extend(hits(&stop.rows, &[Action::StopDownload]));
+            }
+            y = stop.bottom;
+        }
+        (_, Have::Whole(_)) => {
+            let row = Row::new(l.pick(texts::page::INSTALL)).subtitle(l.pick(texts::update::DOWNLOADED_TO_STORAGE));
+            let install = widgets::list(c, t, f, y + t.m.card_gap, &[row]);
+            out.extend(hits(&install.rows, &[Action::InstallDownloaded]));
+            y = install.bottom;
+        }
+        (job, have) => {
+            match job.as_ref().and_then(|j| j.outcome.as_ref()) {
+                Some(DownloadEnd::Failed(why)) => y = widgets::footnote(c, t, f, y, &fmt::download_failure(l, why)),
+                Some(DownloadEnd::Stopped) => y = widgets::footnote(c, t, f, y, l.pick(texts::update::PAUSED)),
+                _ => {}
+            }
+            let title = l.pick(if matches!(have, Have::Part(_)) { texts::update::RESUME } else { texts::update::DOWNLOAD });
+            let had = match have {
+                Have::Part(done) => Some(texts::update::downloaded(l, fmt::file_size(done))),
+                _ => None,
+            };
+            let sub = if !s.data.storage_open() {
+                Some(l.pick(texts::decrypt::NEEDED))
+            } else if !s.online() {
+                Some(l.pick(texts::update::WLAN_FIRST))
+            } else {
+                had.as_deref()
+            };
+            let row = Row::new(title);
+            let download = widgets::list(c, t, f, y + t.m.card_gap, &[sub.map_or(row, |sub| row.subtitle(sub))]);
+            out.extend(hits(&download.rows, &[Action::Download]));
+            y = download.bottom;
+        }
+    }
+    if let Some(Ok(_)) = &s.update_detail {
+        let row = Row::new(l.pick(texts::update::DETAILS)).icon(SLATE, Icon::Layers).trail(Trail::Arrow);
+        let notes = widgets::list(c, t, f, y + t.m.card_gap, &[row]);
+        out.extend(hits(&notes.rows, &[Action::Open(Screen::UpdateNotes)]));
+        y = notes.bottom;
+    }
+    let saved = texts::update::saved_in(l, DOWNLOADS);
+    let points = [
+        l.pick(texts::update::KEEPS_DATA),
+        saved.as_str(),
+        l.pick(texts::update::RESUMABLE),
+        l.pick(texts::update::OPTIMIZES),
+    ];
+    widgets::notes(c, t, f, y + t.m.card_gap, l.pick(texts::common::NOTES), &points)
+}
+
+/// The server's own page of what the newest system changes: its headline,
+/// the parts of the system it touches, and what to note before installing.
+fn update_notes(c: &mut Canvas, t: &Theme, f: &Fonts, l: Lang, y: f32, detail: &skyward_net::vivo_ota::UpdateDetail) -> f32 {
+    let mut y = y;
+    if !detail.head.is_empty() {
+        y = widgets::footnote(c, t, f, y, &detail.head);
+    }
+    for (title, lines) in &detail.sections {
+        if lines.is_empty() {
+            continue;
+        }
+        let points: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let heading = if title.is_empty() { l.pick(texts::update::ONLINE) } else { title.as_str() };
+        y = widgets::notes(c, t, f, y + t.m.card_gap, heading, &points);
+    }
+    if !detail.notices.is_empty() {
+        let points: Vec<&str> = detail.notices.iter().map(String::as_str).collect();
+        let heading = if detail.notice_title.is_empty() {
+            l.pick(texts::common::NOTES)
+        } else {
+            detail.notice_title.as_str()
+        };
+        y = widgets::notes(c, t, f, y + t.m.card_gap, heading, &points);
+    }
+    y
 }
 
 /// What a progress card says of a download, and the share of it done:

@@ -554,6 +554,7 @@ merge_failed = "Couldn't merge the update: {why}"
 new_version = "New version"
 new_version_named = "New version {version}"
 up_to_date = "Up to date"
+details = "Update details"
 current_version = "Current version"
 online = "Online update"
 # What downloading or checking for updates needs first.

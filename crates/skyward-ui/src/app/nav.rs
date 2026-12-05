@@ -316,8 +316,16 @@ impl App {
                 self.modules_loading();
                 vec![Effect::ReadModules]
             }
-            // Read where an update the system installed stands as it opens.
-            Screen::Update => vec![Effect::ReadUpdate],
+            // Read where an update the system installed stands as it opens,
+            // and ask the update server once a network is joined.
+            Screen::Update => {
+                let mut fx = vec![Effect::ReadUpdate];
+                if matches!(self.state.check, Check::Idle | Check::Failed(_)) && self.state.online() {
+                    self.state.check = Check::Asking;
+                    fx.push(Effect::CheckUpdate);
+                }
+                fx
+            }
             // Skyward's own page asks GitHub the same way.
             Screen::SkywardUpdate if matches!(self.state.skyward_check, SkywardCheck::Idle | SkywardCheck::Failed(_)) && self.state.online() => {
                 self.state.skyward_check = SkywardCheck::Asking;

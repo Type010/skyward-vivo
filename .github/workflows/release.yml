@@ -43,6 +43,8 @@ jobs:
       - name: Hold the tag against the workspace's version
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          # A tag names the version as x.y; Cargo writes it as x.y.0.
+          version=${version%.0}
           if [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "::error::the tag is $GITHUB_REF_NAME, and the workspace builds version $version"
             exit 1

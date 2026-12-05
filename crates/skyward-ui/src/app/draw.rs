@@ -686,6 +686,7 @@ mod tests {
             Screen::TimeZones(Region::Asia),
             Screen::Logs,
             Screen::Update,
+            Screen::UpdateNotes,
             Screen::SkywardUpdate,
             Screen::License,
             Screen::FontLicense,

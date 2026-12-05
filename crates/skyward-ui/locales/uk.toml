@@ -484,6 +484,7 @@ merge_failed = "Не вдалося об’єднати оновлення: {why
 new_version = "Нова версія"
 new_version_named = "Нова версія {version}"
 up_to_date = "Актуальна версія"
+details = "Вміст оновлення"
 current_version = "Поточна версія"
 online = "Онлайн-оновлення"
 wlan_first = "Спершу підключіться до Wi-Fi"

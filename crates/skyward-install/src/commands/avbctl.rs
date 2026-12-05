@@ -83,8 +83,8 @@ enum Command {
 }
 
 /// The phone avbctl works on: the folder its partitions are named in, the
-/// suffix of the slot it runs from, empty on a phone with one slot, and
-/// whether its bootloader is locked.
+/// suffix of the slot it runs from, or empty where the bootloader names
+/// none, and whether its bootloader is locked.
 struct Phone<'a> {
     by_name: &'a Path,
     suffix: &'a str,

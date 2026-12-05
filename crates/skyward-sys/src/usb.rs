@@ -3,61 +3,16 @@
 //! beside it while file transfer is on.
 
 use crate::{prop, set_prop, wait_prop};
-#[cfg(target_os = "android")]
-use anyhow::Context;
 use anyhow::{Result, anyhow, ensure};
-#[cfg(target_os = "android")]
-use std::fs;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Where a configfs gadget and adb's function live once init, or this
-/// module on an init that did not make them, has set the port up.
-#[cfg(target_os = "android")]
-const GADGET: &str = "/config/usb_gadget/g1";
-#[cfg(target_os = "android")]
-const ADB_FUNCTION: &str = "/config/usb_gadget/g1/functions/ffs.adb";
-#[cfg(target_os = "android")]
-const ADB_LINK: &str = "/config/usb_gadget/g1/configs/b.1/f1";
-#[cfg(target_os = "android")]
-const ADB_FFS: &str = "/dev/usb-ffs/adb";
-
 static MTP: AtomicBool = AtomicBool::new(false);
-
-/// Whether the recovery makes the USB port itself, for a phone whose init
-/// leaves it unset. Off, every function here does what it did before the
-/// recovery learned to: nothing about the port changes.
-static SELF_SETUP: AtomicBool = AtomicBool::new(false);
-
-/// Tell the USB functions whether this recovery makes the port itself.
-pub fn set_self_setup(on: bool) {
-    SELF_SETUP.store(on, Ordering::Relaxed);
-}
-
-fn self_setup() -> bool {
-    SELF_SETUP.load(Ordering::Relaxed)
-}
-
-/// Whether file transfer can go beside adb: its function has to be there
-/// for init to bind, and a recovery whose init did not make one keeps adb
-/// alone rather than losing both.
-fn mtp_available() -> bool {
-    Path::new("/config/usb_gadget/g1/functions/ffs.mtp").exists()
-        && Path::new("/dev/usb-ffs/mtp").exists()
-}
 
 /// What the port offers while nothing else has it.
 pub fn resting() -> &'static str {
-    if !self_setup() {
-        return if MTP.load(Ordering::Relaxed) {
-            "mtp,adb"
-        } else {
-            "adb"
-        };
-    }
-    if MTP.load(Ordering::Relaxed) && mtp_available() {
+    if MTP.load(Ordering::Relaxed) {
         "mtp,adb"
     } else {
         "adb"
@@ -129,16 +84,6 @@ pub fn adb_ready() -> bool {
 /// asking for it with the function free matters more than init answering
 /// the step before in time.
 pub fn start_adb(timeout: Duration) -> Result<()> {
-    // An init that did not run its USB rules leaves no gadget for adbd to
-    // open and none for the port to be bound through. Make both here on a
-    // phone whose recovery does that; a failure is told, and the rest of
-    // the start still gets its turn.
-    #[cfg(target_os = "android")]
-    if self_setup()
-        && let Err(e) = prepare_adb_port()
-    {
-        let _ = crate::kmsg(&format!("adb port not prepared: {e:#}"));
-    }
     if adb_ready() {
         return Ok(());
     }
@@ -169,21 +114,9 @@ pub fn start_adb(timeout: Duration) -> Result<()> {
     }
     // The property actions may not have run: taking the port through
     // "none" took the function's link and state off, and nothing has put
-    // them back. Ask init for adbd itself, and on a recovery that makes the
-    // port, put the link back and bind it here once adbd has opened its
-    // function.
+    // them back. Ask init for adbd itself.
     let _ = set_prop("ctl.start", "adbd");
     let _ = wait_prop("sys.usb.ffs.ready", "1", timeout);
-    #[cfg(target_os = "android")]
-    if self_setup() {
-        let _ = prepare_gadget();
-        if prop("sys.usb.ffs.ready").as_deref() == Some("1")
-            && let Some(controller) = prop("sys.usb.controller")
-        {
-            let _ = fs::write(format!("{GADGET}/UDC"), &controller);
-            let _ = set_prop("sys.usb.state", "adb");
-        }
-    }
     if adb_ready() {
         return Ok(());
     }
@@ -194,85 +127,4 @@ pub fn start_adb(timeout: Duration) -> Result<()> {
         prop("sys.usb.state"),
         prop("sys.usb.controller")
     ))
-}
-
-/// Make the function adbd opens and the configfs gadget init binds,
-/// where the recovery's init left either out.
-#[cfg(target_os = "android")]
-fn prepare_adb_port() -> Result<()> {
-    prepare_functionfs()?;
-    if !Path::new(GADGET).join("UDC").exists() {
-        prepare_configfs()?;
-        prepare_gadget()?;
-    }
-    // The rules that put the function on the port ask for configfs; an
-    // init that did not set it never runs them.
-    let _ = set_prop("sys.usb.configfs", "1");
-    Ok(())
-}
-
-/// Mount adbd's functionfs where it opens it, unless init already did.
-#[cfg(target_os = "android")]
-fn prepare_functionfs() -> Result<()> {
-    if skyward_block::mount::is_mount_point(Path::new(ADB_FFS))? {
-        return Ok(());
-    }
-    fs::create_dir_all(ADB_FFS).with_context(|| format!("make {ADB_FFS}"))?;
-    match skyward_block::mount::mount(
-        Path::new("adb"),
-        Path::new(ADB_FFS),
-        "functionfs",
-        &["uid=2000".into(), "gid=2000".into()],
-    ) {
-        Ok(()) => Ok(()),
-        // It is mounted, only the table this boot keeps did not say so.
-        Err(e)
-            if e.downcast_ref::<std::io::Error>()
-                .is_some_and(|e| e.raw_os_error() == Some(libc::EBUSY)) =>
-        {
-            Ok(())
-        }
-        Err(e) => Err(e).with_context(|| format!("mount functionfs on {ADB_FFS}")),
-    }
-}
-
-/// Mount configfs where the gadget lives, unless it is already mounted.
-#[cfg(target_os = "android")]
-fn prepare_configfs() -> Result<()> {
-    fs::create_dir_all("/config").with_context(|| "make /config")?;
-    // Busy means it is mounted already, which is what is wanted.
-    let _ =
-        skyward_block::mount::mount(Path::new("configfs"), Path::new("/config"), "configfs", &[]);
-    Ok(())
-}
-
-/// Make the gadget init's own rules would: one adb function, the
-/// identifiers a recovery advertises, and the link that puts the function
-/// on the port.
-#[cfg(target_os = "android")]
-fn prepare_gadget() -> Result<()> {
-    fs::create_dir_all(format!("{GADGET}/strings/0x409"))?;
-    fs::write(format!("{GADGET}/idVendor"), "0x18D1")?;
-    fs::write(format!("{GADGET}/idProduct"), "0xD001")?;
-    fs::write(format!("{GADGET}/strings/0x409/manufacturer"), "vivo")?;
-    fs::write(format!("{GADGET}/strings/0x409/product"), "vivo")?;
-    fs::write(
-        format!("{GADGET}/strings/0x409/serialnumber"),
-        prop("ro.serialno").unwrap_or_default(),
-    )?;
-    fs::create_dir_all(ADB_FUNCTION)?;
-    fs::create_dir_all(format!("{GADGET}/configs/b.1/strings/0x409"))?;
-    fs::write(format!("{GADGET}/configs/b.1/MaxPower"), "0x384")?;
-    fs::write(
-        format!("{GADGET}/configs/b.1/strings/0x409/configuration"),
-        "adb",
-    )?;
-    match fs::read_link(ADB_LINK) {
-        Ok(target) if target == Path::new(ADB_FUNCTION) => {}
-        _ => {
-            let _ = fs::remove_file(ADB_LINK);
-            std::os::unix::fs::symlink(ADB_FUNCTION, ADB_LINK)?;
-        }
-    }
-    Ok(())
 }

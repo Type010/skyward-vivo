@@ -8,6 +8,7 @@ pub mod iface;
 pub mod reach;
 pub mod supplicant;
 pub mod unanswered;
+pub mod vivo_ota;
 pub mod wlan;
 
 /// Work stopped because it was asked to.

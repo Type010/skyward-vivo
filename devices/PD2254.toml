@@ -5,8 +5,8 @@
 codename = "PD2254"
 brand = "vivo"
 model = "iQOO 11 Pro"
+public_model = "V2254A"
 release_name = "IQOO 11 Pro(PD2254)"
-ab = true
 soc = { hans = "第二代骁龙®8移动平台", hant = "Snapdragon® 8 Gen 2 行動平台", en = "Snapdragon® 8 Gen 2 Mobile Platform" }
 os_version_prop = "ro.vivo.build.version.incremental"
 

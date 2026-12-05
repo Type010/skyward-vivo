@@ -91,8 +91,8 @@ mod tests {
     #[test]
     fn only_skyward_for_this_phone_goes_in() {
         assert!(check(&skyward_for("PD2254"), "PD2254").is_ok());
-        let e = check(&skyward_for("PD2217"), "PD2254").unwrap_err();
-        assert_eq!(e.to_string(), "the image is Skyward for PD2217, not for PD2254");
+        let e = check(&skyward_for("PD2304"), "PD2254").unwrap_err();
+        assert_eq!(e.to_string(), "the image is Skyward for PD2304, not for PD2254");
         assert_eq!(check(&recovery(false), "PD2254").unwrap_err().to_string(), "the image is not Skyward");
         assert!(check(&recovery(true), "PD2254").is_err(), "a device configuration that names no phone");
     }

@@ -94,11 +94,6 @@ pub struct DeviceConfig {
 /// not do it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct Usb {
-    /// Whether the recovery makes the configfs gadget and adb's function
-    /// itself. A phone whose init sets the port up leaves this off, so its
-    /// recovery starts the port exactly as it always did.
-    #[serde(default)]
-    pub self_setup: bool,
     /// Whether the recovery's property file replaces the stock lines for
     /// adbd's security rather than following them. A phone whose init keeps
     /// the first line needs this for adb to take any computer in after the
@@ -289,12 +284,14 @@ pub struct Device {
     pub brand: String,
     #[serde(default)]
     pub model: String,
+    /// The model number the phone maker's update server knows this phone
+    /// by, such as V2254A.
+    #[serde(default)]
+    pub public_model: Option<String>,
     /// The name a release shows for this phone, where it differs from the
     /// model and the codename.
     #[serde(default)]
     pub release_name: Option<String>,
-    #[serde(default = "default_true")]
-    pub ab: bool,
     /// SoC marketing name shown on the About page.
     #[serde(default)]
     pub soc: Option<Names>,
@@ -509,10 +506,6 @@ impl Service {
             .as_ref()
             .is_none_or(|p| props.get(&p.property) == Some(&p.value))
     }
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_os_version_prop() -> String {
@@ -770,7 +763,6 @@ mod tests {
     fn parses_minimal() {
         let cfg = DeviceConfig::parse("[device]\ncodename = \"x\"\n").unwrap();
         assert_eq!(cfg.device.codename, "x");
-        assert!(cfg.device.ab);
         assert_eq!(cfg.device.os_version_prop, "ro.build.display.id");
         assert_eq!(cfg.modules.sources, default_module_sources());
         assert!(cfg.modules.load.is_empty());
@@ -783,17 +775,6 @@ mod tests {
             cfg.logd, None,
             "a recovery's own logd usually has all it needs"
         );
-        assert!(
-            !cfg.usb.self_setup,
-            "a phone's init sets its port up unless the configuration says otherwise"
-        );
-    }
-
-    #[test]
-    fn the_port_is_made_only_where_the_configuration_asks() {
-        let own =
-            DeviceConfig::parse("[device]\ncodename = \"x\"\n[usb]\nself_setup = true\n").unwrap();
-        assert!(own.usb.self_setup);
     }
 
     #[test]
@@ -1086,7 +1067,7 @@ mod tests {
             codename(include_str!("../../../devices/PD2254.toml")).unwrap(),
             "PD2254"
         );
-        let later = "[device]\ncodename = \"x\"\nab = \"no longer a switch\"\n[display]\nwidth = \"wide\"\n[aurora]\nnew = 1\n";
+        let later = "[device]\ncodename = \"x\"\n[display]\nwidth = \"wide\"\n[aurora]\nnew = 1\n";
         assert!(DeviceConfig::parse(later).is_err());
         assert_eq!(codename(later).unwrap(), "x");
         assert!(

@@ -29,15 +29,16 @@ use skyward_sys::Power;
 use skyward_files::Ownership;
 use skyward_block::usb::{self, Drive};
 use skyward_net::http::Servers;
+use skyward_net::vivo_ota::Patch;
 use skyward_net::wlan::{Power as WlanPower, Stage as Joining, Wlan};
 use skyward_sys::sleep::{Sleeper, Slept};
 use skyward_sys::uevent;
 use skyward_systems::Who;
 use skyward_ui::app::{
-    App, Asked, BackupAt, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, Effect, EraseStop, FileKind, FileOp,
-    FileRow, FileTask, FsAction, FsRow, Held, ItemEnd, ItemState, JobEnd, Keys, MountFailure, Part, PartKind, PartStop, Place,
-    RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target, UsbDrive, UsbLink, Wipe, DATA_OPENING, DATA_PARTITION,
-    INSTALL_UNFINISHED, USB_DRIVE,
+    App, Asked, BackupAt, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind,
+    FileOp, FileRow, FileTask, FsAction, FsRow, Have, Held, ItemEnd, ItemState, JobEnd, Keys, MountFailure, Part, PartKind,
+    PartStop, Place, RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target, UsbDrive, UsbLink, Wipe, DATA_OPENING,
+    DATA_PARTITION, DOWNLOADS, INSTALL_UNFINISHED, USB_DRIVE,
 };
 use skyward_ui::fmt::TimeZone;
 use skyward_ui::settings::Keeper;
@@ -1106,6 +1107,33 @@ fn wlan_worker(w: &Option<wlan::Worker>) -> Result<&wlan::Worker> {
     w.as_ref().context("the phone's WLAN is not brought up")
 }
 
+/// Where `patch`'s full package is downloaded to.
+fn downloaded(patch: &Patch) -> PathBuf {
+    Path::new(skyward_crypto::data::SDCARD).join(DOWNLOADS).join(&patch.name)
+}
+
+/// What internal storage holds of `patch`'s full package; nothing while it
+/// cannot be read.
+fn have(app: &App, patch: &Patch) -> Have {
+    if !app.state.data.storage_open() {
+        return Have::Nothing;
+    }
+    let path = downloaded(patch);
+    let size = |p: &Path| match fs::metadata(p) {
+        Ok(m) => Some(m.len()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            let _ = skyward_sys::kmsg(&format!("read {}: {e}", p.display()));
+            None
+        }
+    };
+    match (size(&path), size(&skyward_net::download::partial(&path))) {
+        (Some(whole), _) => Have::Whole(whole),
+        (None, Some(part)) => Have::Part(part),
+        (None, None) => Have::Nothing,
+    }
+}
+
 /// Wait until a device, the installer or the recovery socket has something,
 /// or `timeout_ms` passes.
 fn wait(fds: &[i32], timeout_ms: i32) -> Result<()> {
@@ -1256,6 +1284,10 @@ struct Pages<'a> {
     /// Asking GitHub for Skyward's newest release, and updating to it.
     skyward_checker: Option<updates::Worker>,
     skyward_updater: Option<updates::Worker>,
+    /// Asking vivo's update server for the newest system, and downloading
+    /// its full package.
+    system_checker: Option<updates::Worker>,
+    system_downloader: Option<updates::Worker>,
     /// The terminal page's shell, from when the page first asks for one.
     shell: Option<pty::Shell>,
     /// The USB drive plugged in, looked for each second.
@@ -1320,6 +1352,8 @@ impl<'a> Pages<'a> {
         };
         let mut app = App::new(first, w, h, cfg.display.density as f32 / 160.0);
         app.set_screen_corners(cfg.display.corner_radius as f32);
+        let identity = crate::identity::read().unwrap_or_default();
+        app.set_identity(identity.serial);
         // The settings kept from the starts before are back before the first
         // frame, and before file transfer starts with its switch and the time
         // zone. The pages speak the language chosen then, or else the one the
@@ -1480,6 +1514,8 @@ impl<'a> Pages<'a> {
             scanned_at: Instant::now(),
             skyward_checker: None,
             skyward_updater: None,
+            system_checker: None,
+            system_downloader: None,
             shell: None,
             plugged: None,
             seen: None,
@@ -1680,6 +1716,7 @@ impl<'a> Pages<'a> {
         self.wlan_told()?;
         self.keep_settings(now)?;
         self.skyward_told(now)?;
+        self.system_told(now)?;
         self.decrypt_told(now)?;
         self.shell_told()?;
         self.take_in(drive_told, now)?;
@@ -1870,6 +1907,12 @@ impl<'a> Pages<'a> {
         if let Some(u) = &self.skyward_updater {
             fds.push(u.fd());
         }
+        if let Some(c) = &self.system_checker {
+            fds.push(c.fd());
+        }
+        if let Some(d) = &self.system_downloader {
+            fds.push(d.fd());
+        }
         if let Some(s) = &self.systems_worker {
             fds.push(s.fd());
         }
@@ -1894,6 +1937,8 @@ impl<'a> Pages<'a> {
             || self.part_worker.is_some()
             || self.skyward_checker.is_some()
             || self.skyward_updater.is_some()
+            || self.system_checker.is_some()
+            || self.system_downloader.is_some()
             || systems_busy;
         let joining = self.app.state.wlan.as_ref().and_then(|w| w.joined.as_ref()).is_some_and(|j| matches!(j.stage, Joining::Joining | Joining::Addressing));
         let running = match &self.shell {
@@ -2342,10 +2387,94 @@ impl Pages<'_> {
                     updated = true;
                 }
                 updates::Event::SkywardChecked(_) => unreachable!("an update asks nothing of its own"),
+                updates::Event::SystemChecked(_) => unreachable!("an update asks nothing of its own"),
+                updates::Event::SystemDetail(_) => unreachable!("an update reads no notes of its own"),
             }
         }
         if updated {
             self.skyward_updater = None;
+        }
+        Ok(())
+    }
+
+    /// Ask vivo's update server for the newest system. What the installed
+    /// system is called is the page's to report when it cannot be read.
+    fn check_update(&mut self) -> Result<()> {
+        ensure!(self.system_checker.is_none(), "the update server is being asked already");
+        let probe = self.cfg.wlan.as_ref().context("the phone's WLAN is not brought up")?.probe.clone();
+        let task = updates::Task::CheckSystem {
+            config: Box::new(self.cfg.clone()),
+            software: self.info.os_version.clone(),
+            probe,
+        };
+        self.system_checker = Some(updates::Worker::start(task, self.servers.clone())?);
+        Ok(())
+    }
+
+    /// Download `patch`'s full package into internal storage.
+    fn download(&mut self, patch: Patch, now: u64) -> Result<()> {
+        ensure!(self.system_downloader.is_none(), "the full package is being downloaded already");
+        ensure!(self.app.state.data.storage_open(), "internal storage is not open");
+        let path = downloaded(&patch);
+        match updates::Worker::start(updates::Task::DownloadSystem { patch, path }, self.servers.clone()) {
+            Ok(worker) => self.system_downloader = Some(worker),
+            Err(e) => {
+                let have = self.app.state.have;
+                self.app.download_ended(DownloadEnd::Failed(skyward_net::download::Failure::Other(format!("{e:#}"))), have, now);
+            }
+        }
+        Ok(())
+    }
+
+    /// What asking vivo's update server, and downloading the system's full
+    /// package, told.
+    fn system_told(&mut self, now: u64) -> Result<()> {
+        let told = self.system_checker.as_ref().map(updates::Worker::events).unwrap_or_default();
+        let mut checked = false;
+        for ev in told {
+            match ev {
+                updates::Event::SystemChecked(answer) => {
+                    skyward_sys::kmsg(&format!("vivo's update server answered: {answer:?}"))?;
+                    let have = match &answer {
+                        Ok(Some(patch)) => have(&self.app, patch),
+                        _ => Have::Nothing,
+                    };
+                    self.app.update_checked(answer, have);
+                    checked = true;
+                }
+                updates::Event::SystemDetail(detail) => self.app.system_detail(detail),
+                _ => unreachable!("asking the server downloads nothing"),
+            }
+        }
+        if checked {
+            self.system_checker = None;
+        }
+        let told = self.system_downloader.as_ref().map(updates::Worker::events).unwrap_or_default();
+        let mut ended = false;
+        for ev in told {
+            match ev {
+                updates::Event::Progress(progress, rate) => self.app.download_progress(progress, rate),
+                updates::Event::Ended(end) => {
+                    let end = match end {
+                        updates::End::Downloaded => DownloadEnd::Downloaded,
+                        updates::End::Stopped => DownloadEnd::Stopped,
+                        updates::End::Failed(why) => DownloadEnd::Failed(why),
+                        other => unreachable!("a system download ends one way: {other:?}"),
+                    };
+                    let have = match self.app.state.newest() {
+                        Some(patch) => have(&self.app, patch),
+                        None => Have::Nothing,
+                    };
+                    self.app.download_ended(end, have, now);
+                    ended = true;
+                }
+                updates::Event::SystemChecked(_) | updates::Event::SystemDetail(_) | updates::Event::SkywardChecked(_) | updates::Event::Writing { .. } => {
+                    unreachable!("a system download asks nothing and writes nothing")
+                }
+            }
+        }
+        if ended {
+            self.system_downloader = None;
         }
         Ok(())
     }
@@ -2650,6 +2779,9 @@ impl Pages<'_> {
                 wlan_worker(&self.wlan)?.send(wlan::Command::Join { ssid, name, security, password: password.0 })
             }
             Effect::LeaveWlan => wlan_worker(&self.wlan)?.send(wlan::Command::Leave),
+            Effect::CheckUpdate => self.check_update()?,
+            Effect::Download(patch) => self.download(patch, now)?,
+            Effect::StopDownload => self.system_downloader.as_ref().context("there is no download to stop")?.stop(),
             Effect::CheckSkyward => {
                 ensure!(self.skyward_checker.is_none(), "GitHub is being asked already");
                 let probe = cfg.wlan.as_ref().context("the phone's WLAN is not brought up")?.probe.clone();

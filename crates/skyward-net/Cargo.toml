@@ -9,6 +9,9 @@ workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+aes = "0.8.4"
+base64 = "0.22.1"
+crc32fast = "1.5.0"
 dhcproto = "0.15.0"
 hex = { workspace = true }
 hickory-proto = { version = "0.26.3", default-features = false, features = ["std"] }

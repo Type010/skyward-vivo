@@ -165,7 +165,7 @@ fn main() -> Result<()> {
         _ => {}
     }
 
-    let info = iqoo10(&cfg);
+    let info = sample(&cfg);
     let pending = DeviceInfo { snapshot: SnapshotState::Snapshotted, ..info.clone() };
     let pattern = Data::Locked { user: 0, keys: Keys::Pattern, checking: false };
     // Whole pages, the way a long screenshot shows them. The About page's
@@ -1459,11 +1459,11 @@ fn skyward_newest() -> Newest {
         version: "0.1.4".into(),
         newer: true,
         build: Some(Build {
-            name: "skyward-v0.1.4-PD2217-16.5.17.1.W10.zip".into(),
-            url: "https://api.github.com/repos/kirklin/skyward/releases/assets/719751747".into(),
-            link: "https://github.com/kirklin/skyward/releases/download/v0.1.4/skyward-v0.1.4-PD2217-16.5.17.1.W10.zip".into(),
-            size: 43_145_196,
-            sha256: "9f6165079529418d8f6635beddfdd9abf9a70c89d69eb467a9922b0db69bfaf1".into(),
+            name: "skyward-v0.1.4-PD2254-16.3.12.2.W10.zip".into(),
+            url: "https://api.github.com/repos/kirklin/skyward/releases/assets/719751598".into(),
+            link: "https://github.com/kirklin/skyward/releases/download/v0.1.4/skyward-v0.1.4-PD2254-16.3.12.2.W10.zip".into(),
+            size: 42_739_608,
+            sha256: "62b66f7d13a0eb6c9af3359b5ec6f9c223fd9a86b1f8abab3e9d2646cb2ce534".into(),
         }),
     }
 }
@@ -1516,9 +1516,9 @@ fn whole_page(app: &mut App, f: &Fonts, info: &DeviceInfo) -> Canvas {
     c
 }
 
-/// An iQOO 10 as `skyward info` read it on 2026-10-18 (the config supplies
+/// A phone as `skyward info` read it on 2026-10-18 (the config supplies
 /// the SoC name, panel and screen size).
-fn iqoo10(cfg: &DeviceConfig) -> DeviceInfo {
+fn sample(cfg: &DeviceConfig) -> DeviceInfo {
     DeviceInfo {
         model: "vivo 17 Ultra by Leica".into(),
         codename: cfg.device.codename.clone(),

@@ -5,8 +5,8 @@
 codename = "PD2227"
 brand = "vivo"
 model = "vivo X90 Pro+"
+public_model = "V2227A"
 release_name = "vivo X90 Pro+(PD2227)"
-ab = true
 soc = { hans = "第二代骁龙®8移动平台", hant = "Snapdragon® 8 Gen 2 行動平台", en = "Snapdragon® 8 Gen 2 Mobile Platform" }
 os_version_prop = "ro.vivo.build.version.incremental"
 

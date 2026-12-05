@@ -16,6 +16,8 @@ mod filework;
 #[cfg(target_os = "android")]
 mod haptics;
 #[cfg(target_os = "android")]
+mod identity;
+#[cfg(target_os = "android")]
 mod input;
 #[cfg(target_os = "android")]
 mod kernelsu;
@@ -23,6 +25,8 @@ mod kernelsu;
 mod keys;
 #[cfg(target_os = "android")]
 mod merge;
+#[cfg(target_os = "android")]
+mod ota;
 #[cfg(target_os = "android")]
 mod partwork;
 #[cfg(target_os = "android")]
@@ -64,6 +68,19 @@ enum Cmd {
         /// Device configuration, e.g. devices/<codename>.toml.
         #[arg(long)]
         config: String,
+    },
+    /// Print the serial number and the IMEIs the phone leaves in reach.
+    #[cfg(target_os = "android")]
+    Identity,
+    /// Ask vivo's update server what the newest system is.
+    #[cfg(target_os = "android")]
+    Ota {
+        /// Device configuration, e.g. /skyward/device.toml.
+        #[arg(long, default_value = "/skyward/device.toml")]
+        config: PathBuf,
+        /// A DNS server the joined network gave, such as its router.
+        #[arg(long = "dns", required = true)]
+        dns: Vec<std::net::Ipv4Addr>,
     },
     /// Print the suffix of the slot the phone runs from and, where the
     /// phone's boot control runs, what it holds of each slot.
@@ -229,7 +246,7 @@ fn main() -> Result<()> {
     // init starts the recovery service by path with no arguments.
     let started_as = std::env::args_os().next().unwrap_or_default();
     let name = Path::new(&started_as).file_name().unwrap_or_default();
-    if name == "recovery" {
+    if name == "recovery" && std::env::args_os().len() == 1 {
         return recovery();
     }
     // Install scripts run the commands linked to this binary by their names.
@@ -239,6 +256,10 @@ fn main() -> Result<()> {
     }
     match Cli::parse().cmd {
         Cmd::Info { config } => info(&config),
+        #[cfg(target_os = "android")]
+        Cmd::Identity => identity::print(),
+        #[cfg(target_os = "android")]
+        Cmd::Ota { config, dns } => ota::print(&config, dns),
         Cmd::Slot => slot(),
         Cmd::Modules { source } => modules(&source),
         Cmd::Load { config, names } => {
@@ -303,8 +324,10 @@ fn main() -> Result<()> {
         Cmd::Services { config } => {
             let slot = booted_slot()?;
             let props = skyward_info::installed_props(slot)?;
-            let services: Vec<Started> = DeviceConfig::load(&config)?
+            let cfg = DeviceConfig::load(&config)?;
+            let services: Vec<Started> = cfg
                 .services
+                .clone()
                 .into_iter()
                 .filter(|s| s.runs_on(&props))
                 .map(Started::from)
@@ -663,7 +686,7 @@ fn bring_up(cfg: &DeviceConfig, slot: skyward_vab::Slot, found: Result<keys::Fou
     std::fs::write(FIRMWARE_FALLBACK, "1")
         .with_context(|| format!("write 1 to {FIRMWARE_FALLBACK}"))?;
     if let Some(firmware) = &cfg.firmware {
-        mount_firmware(&firmware.partition, !cfg.device.ab)?;
+        mount_firmware(&firmware.partition)?;
     }
     for name in &cfg.partitions.mounted {
         let at = skyward_block::fstab::mount(name)?;
@@ -868,7 +891,7 @@ const FIRMWARE_SHOWN: &str = "/firmware";
 /// world's apps look for theirs, and show it where the recovery's ueventd
 /// looks for the rest. Both stay when the recovery service starts again.
 #[cfg(target_os = "android")]
-fn mount_firmware(partition: &str, single: bool) -> Result<()> {
+fn mount_firmware(partition: &str) -> Result<()> {
     let shown = Path::new(FIRMWARE_SHOWN);
     if skyward_block::mount::is_mount_point(shown)? {
         return Ok(());
@@ -877,20 +900,15 @@ fn mount_firmware(partition: &str, single: bool) -> Result<()> {
         .with_context(|| format!("the phone's own table does not mount {partition}"))?;
     let at = PathBuf::from(&entry.mount_point);
     std::fs::create_dir_all(&at).with_context(|| format!("make {}", at.display()))?;
-    // A phone with one slot's init may have mounted it already, as its
-    // charger action does; mounting it again fails with the resource busy,
-    // and the keys still have to come up.
-    if !single || !skyward_block::mount::is_mount_point(&at)? {
-        // The loader's own options, not everything the table gives: a vfat
-        // firmware partition is mounted read-only, and the extra words are
-        // for the system's fs_mgr, not the kernel.
-        skyward_block::mount::mount(
-            Path::new(&skyward_block::fstab::device(&entry)?),
-            &at,
-            &entry.filesystem,
-            &["ro".to_string()],
-        )?;
-    }
+    // The loader's own options, not everything the table gives: a vfat
+    // firmware partition is mounted read-only, and the extra words are
+    // for the system's fs_mgr, not the kernel.
+    skyward_block::mount::mount(
+        Path::new(&skyward_block::fstab::device(&entry)?),
+        &at,
+        &entry.filesystem,
+        &["ro".to_string()],
+    )?;
     std::fs::create_dir_all(shown).with_context(|| format!("make {}", shown.display()))?;
     skyward_block::mount::bind(&at, shown)?;
     skyward_sys::kmsg(&format!(
@@ -961,20 +979,13 @@ fn recovery() -> Result<()> {
             ))?;
         }
         // The port comes up before the configuration is taken up, so that a
-        // failure later can still be looked at over adb. Making the port up
-        // itself belongs to a phone with one slot; an A/B phone keeps init's
-        // own port as it always had.
+        // failure later can still be looked at over adb.
         let loaded = DeviceConfig::load(Path::new("/").join(ramdisk::CONFIG));
-        let self_setup = loaded
-            .as_ref()
-            .is_ok_and(|cfg| cfg.usb.self_setup && !cfg.device.ab);
-        skyward_sys::usb::set_self_setup(self_setup);
         // A recovery that ended with a function of its own in the port took
         // the port with it, and a configuration that stopped after naming adb
-        // leaves the state saying adb with no adbd behind it; either way a
-        // recovery that sets the port up itself goes through "none" before
-        // adb is asked for again. There a failure is told and the pages still
-        // come up without adb; otherwise it ends the start, as it always did.
+        // leaves the state saying adb with no adbd behind it; either way the
+        // port goes through "none" before adb is asked for again. A failure
+        // is told and the pages still come up without adb.
         if let Err(e) = skyward_sys::usb::start_adb(std::time::Duration::from_secs(5)) {
             skyward_sys::kmsg(&format!(
                 "adb not brought up: {e:#}; usb state {:?}, adbd {:?}, ffs ready {:?}, controller {:?}",
@@ -991,7 +1002,6 @@ fn recovery() -> Result<()> {
         if !request.work.lasts() {
             bcb::clear(&misc)?;
         }
-        skyward_vab::set_single_slot(!cfg.device.ab);
         skyward_sys::kmsg(&format!(
             "{} Skyward-vivo {} recovery up, misc command {:?} args {:?}, asking for {:?}",
             cfg.device.model,
@@ -1089,18 +1099,12 @@ fn recovery() -> Result<()> {
 /// Keep the key service's interface libraries, and those of the services it
 /// serves with it, from the recovery's own vendor directory before the
 /// installed vendor partition is mounted over it, where the installed
-/// program's library search reaches. A phone with one slot's recovery may
-/// show one of them as a link into that vendor directory, which the
-/// installed partition hides, so the real file takes the link's place.
+/// program's library search reaches.
 #[cfg(target_os = "android")]
-fn keep_keymint_libraries(single: bool) -> Result<()> {
+fn keep_keymint_libraries() -> Result<()> {
     const FROM: &str = "/vendor/lib64";
     const TO: &str = "/system/lib64";
-    let prefix = if single {
-        "android.hardware.security."
-    } else {
-        "android.hardware.security.keymint-"
-    };
+    let prefix = "android.hardware.security.keymint-";
     let mut kept = Vec::new();
     for entry in std::fs::read_dir(FROM).with_context(|| format!("read {FROM}"))? {
         let entry = entry.with_context(|| format!("read {FROM}"))?;
@@ -1110,17 +1114,7 @@ fn keep_keymint_libraries(single: bool) -> Result<()> {
             continue;
         }
         let to = Path::new(TO).join(name.as_ref());
-        if single {
-            match std::fs::symlink_metadata(&to) {
-                Ok(meta) if meta.file_type().is_symlink() => {
-                    std::fs::remove_file(&to)
-                        .with_context(|| format!("remove the link {}", to.display()))?;
-                }
-                Ok(_) => continue,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e).with_context(|| format!("look at {}", to.display())),
-            }
-        } else if std::fs::symlink_metadata(&to).is_ok() {
+        if std::fs::symlink_metadata(&to).is_ok() {
             continue;
         }
         std::fs::copy(entry.path(), &to)
@@ -1145,7 +1139,7 @@ fn prepare(cfg: &DeviceConfig, slot: skyward_vab::Slot) -> Result<Vec<skyward_co
     // The installed vendor partition carries the key service program but
     // may not carry the interface library it was built against; the
     // recovery's own vendor directory has it.
-    if let Err(e) = keep_keymint_libraries(!cfg.device.ab) {
+    if let Err(e) = keep_keymint_libraries() {
         skyward_sys::kmsg(&format!(
             "the recovery's key service libraries not kept: {e:#}"
         ))?;

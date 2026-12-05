@@ -1474,7 +1474,7 @@ mod tests {
     #[test]
     fn reasons_read_as_sentences() {
         let pc = Source::Computer;
-        assert_eq!(refusal(HANS, &Refusal::OtherDevice("PD2217".into()), "PD2254", pc, china()), "该更新包适用于 PD2217，本机为 PD2254。");
+        assert_eq!(refusal(HANS, &Refusal::OtherDevice("PD2304".into()), "PD2254", pc, china()), "该更新包适用于 PD2304，本机为 PD2254。");
         assert_eq!(
             refusal(HANS, &Refusal::Older { package: 1_770_000_000, installed: 1_778_243_655 }, "PD2254", pc, china()),
             "该更新包的构建日期为 2026年2月2日，早于当前系统的 2026年5月8日。"

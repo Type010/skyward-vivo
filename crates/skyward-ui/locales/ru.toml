@@ -484,6 +484,7 @@ merge_failed = "Не удалось выполнить слияние обнов
 new_version = "Новая версия"
 new_version_named = "Новая версия {version}"
 up_to_date = "Обновлений нет"
+details = "Содержание обновления"
 current_version = "Текущая версия"
 online = "Обновление по сети"
 wlan_first = "Сначала подключитесь к Wi-Fi"

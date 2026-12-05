@@ -5,12 +5,14 @@
 //! far they have come.
 
 use anyhow::{Context, Result};
+use skyward_config::DeviceConfig;
 use skyward_install::upgrade;
 use skyward_net::download::{self, Damaged, Failure, NoRoom, Progress, Refused, Sum};
 use skyward_net::github::{self, Build, Newest};
 use skyward_net::http::{self, Servers};
 use skyward_net::reach::{self, Reach};
 use skyward_net::unanswered::Unanswered;
+use skyward_net::vivo_ota::{self, Patch, UpdateDetail};
 use skyward_vab::Slot;
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
@@ -31,6 +33,11 @@ const TRIES: u32 = 5;
 const BETWEEN: Duration = Duration::from_secs(3);
 
 pub enum Task {
+    /// Ask vivo's update server for the newest system for `config`; where
+    /// that fails, `probe` says whether the network is why.
+    CheckSystem { config: Box<DeviceConfig>, software: Option<String>, probe: String },
+    /// Download `patch`'s full package to `path`.
+    DownloadSystem { patch: Patch, path: PathBuf },
     /// Ask GitHub for Skyward's newest release and its zip for the phone
     /// `codename` names; where that fails, `probe` says whether the network
     /// is why.
@@ -43,6 +50,11 @@ pub enum Task {
 }
 
 pub enum Event {
+    /// What vivo's update server answered of the newest system.
+    SystemChecked(Result<Option<Patch>, Unanswered>),
+    /// The official notes of the newest system, where the server named a
+    /// page for them.
+    SystemDetail(Result<UpdateDetail, String>),
     /// What GitHub answered of Skyward's newest release.
     SkywardChecked(Result<Newest, Unanswered>),
     /// How far the download has come, and how fast it goes, in bytes a
@@ -54,6 +66,7 @@ pub enum Event {
     Ended(End),
 }
 
+#[derive(Debug)]
 pub enum End {
     Downloaded,
     /// Skyward's build is in the recovery partitions of these slots.
@@ -87,6 +100,49 @@ impl Worker {
                 teller.tell(event);
             };
             match task {
+                Task::CheckSystem { config, software, probe } => {
+                    let a = http::agent(servers.clone());
+                    *using.lock().expect("the agent is not held by a thread that panicked") = Some(a.clone());
+                    let answer = match crate::ota::query(&config, software.as_deref()) {
+                        Ok(query) => vivo_ota::ask(&a, &query).map_err(|e| unanswered(&e, vivo_ota::LATEST, &probe, &servers)),
+                        Err(e) => Err(Unanswered::Failed(format!("{e:#}"))),
+                    };
+                    let detail = match &answer {
+                        Ok(Some(patch)) => Some(vivo_ota::detail(&a, patch).map_err(|e| {
+                            let _ = skyward_sys::kmsg(&format!("reading the update notes of {}: {e:#}", patch.name));
+                            format!("{e:#}")
+                        })),
+                        _ => None,
+                    };
+                    tell(Event::SystemChecked(answer));
+                    if let Some(detail) = detail {
+                        tell(Event::SystemDetail(detail));
+                    }
+                }
+                Task::DownloadSystem { patch, path } => {
+                    let a = http::agent(servers.clone());
+                    *using.lock().expect("the agent is not held by a thread that panicked") = Some(a.clone());
+                    let mut asked_again = false;
+                    let mut refused = |a: &ureq::Agent| {
+                        if asked_again {
+                            return Again::Retry;
+                        }
+                        asked_again = true;
+                        match vivo_ota::download(a, &patch) {
+                            Ok(fresh) => Again::From(vec![fresh]),
+                            Err(e) => {
+                                let _ = skyward_sys::kmsg(&format!("asking where {} is: {e:#}", patch.name));
+                                Again::Retry
+                            }
+                        }
+                    };
+                    let sum = Sum::Sha256(patch.sha256.clone());
+                    let end = match vivo_ota::download(&a, &patch) {
+                        Ok(url) => fetch(&servers, vec![url], &sum, &patch.name, &path, &stopping, &using, &tell, &mut refused),
+                        Err(e) => End::Failed(Failure::Other(format!("{e:#}"))),
+                    };
+                    tell(Event::Ended(end));
+                }
                 Task::CheckSkyward { probe, codename } => {
                     let a = http::agent(servers.clone());
                     *using.lock().expect("the agent is not held by a thread that panicked") = Some(a.clone());

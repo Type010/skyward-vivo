@@ -29,6 +29,7 @@ use skyward_net::download::{Failure, Progress};
 use skyward_net::github::{Build, Newest};
 use skyward_net::supplicant::Security;
 use skyward_net::unanswered::Unanswered;
+use skyward_net::vivo_ota::Patch;
 use skyward_net::wlan::{Joined, Network, Power, Stage as Joining, Traffic, Wlan};
 use skyward_systems::{Overview, Who};
 use skyward_vab::{BootSlots, Hold, Slot, SnapshotState, Standing};
@@ -58,6 +59,7 @@ mod systems;
 mod terminal;
 #[cfg(test)]
 mod testing;
+mod update;
 mod wipe;
 mod wlan;
 
@@ -77,6 +79,7 @@ pub use skyward::*;
 pub use state::*;
 pub use systems::*;
 pub use terminal::*;
+pub use update::*;
 pub use wipe::*;
 pub use wlan::*;
 
@@ -148,6 +151,8 @@ pub enum Screen {
     /// Where an update the system installed stands, and merging it into
     /// the slot it went to.
     Update,
+    /// The server's own notes of the newest system.
+    UpdateNotes,
     /// Skyward's newest release, and updating to it: its build for the
     /// phone downloaded and written into the recovery partitions.
     SkywardUpdate,
@@ -373,6 +378,14 @@ pub enum Action {
     PickSecurity(Security),
     /// Close the list open over the page, choosing nothing.
     CloseChoices,
+    /// Ask the update server for the newest system.
+    CheckUpdate,
+    /// Download the newest system's full package, or carry on downloading
+    /// it.
+    Download,
+    StopDownload,
+    /// Install the full package downloaded.
+    InstallDownloaded,
     /// Ask GitHub for Skyward's newest release.
     CheckSkyward,
     /// Download the newest release's build for the phone and write it into
@@ -573,6 +586,13 @@ pub enum Effect {
     ScanWlan,
     JoinWlan { ssid: Vec<u8>, name: String, security: Security, password: Secret },
     LeaveWlan,
+    /// Ask the update server for the newest system, telling what it
+    /// answered with [`App::update_checked`].
+    CheckUpdate,
+    /// Download `patch`'s full package into [`DOWNLOADS`], telling how it
+    /// goes with [`App::download_progress`] and [`App::download_ended`].
+    Download(Patch),
+    StopDownload,
     /// Ask GitHub for Skyward's newest release, telling what it answered
     /// with [`App::skyward_checked`].
     CheckSkyward,

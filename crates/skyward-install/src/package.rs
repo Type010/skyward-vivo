@@ -711,9 +711,9 @@ METADATA_SIZE=1024
 
     #[test]
     fn packages_for_other_phones_are_refused() {
-        let other = METADATA_TEXT.replace("pre-device=PD2254", "pre-device=PD2217");
-        assert_eq!(check(&update_with(&other, PROPERTIES_TEXT), &phone()), Err(Refusal::OtherDevice("PD2217".into())));
-        let listed = METADATA_TEXT.replace("pre-device=PD2254", "pre-device=PD2217|PD2254");
+        let other = METADATA_TEXT.replace("pre-device=PD2254", "pre-device=PD2304");
+        assert_eq!(check(&update_with(&other, PROPERTIES_TEXT), &phone()), Err(Refusal::OtherDevice("PD2304".into())));
+        let listed = METADATA_TEXT.replace("pre-device=PD2254", "pre-device=PD2304|PD2254");
         assert_eq!(check(&update_with(&listed, PROPERTIES_TEXT), &phone()), Ok(()));
         let serial = format!("{METADATA_TEXT}serialno=abc|def\n");
         assert_eq!(check(&update_with(&serial, PROPERTIES_TEXT), &phone()), Err(Refusal::OtherSerial));
