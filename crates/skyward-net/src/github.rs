@@ -69,6 +69,15 @@ struct Message {
     message: String,
 }
 
+/// A version with the third part a tag may leave out: Skyward names its
+/// releases x.y, while a semantic version is x.y.z.
+fn whole(version: &str) -> String {
+    match version.matches('.').count() {
+        1 => format!("{version}.0"),
+        _ => version.to_string(),
+    }
+}
+
 /// The newest release that `answer`, GitHub's answer at [`LATEST`], tells
 /// of, and its zip for the phone `codename` names, as the build of version
 /// `running` sees it.
@@ -76,8 +85,8 @@ pub fn newest(answer: &str, codename: &str, running: &str) -> Result<Newest> {
     let release: Release = serde_json::from_str(answer).context("read GitHub's answer")?;
     let tag = release.tag_name;
     let version = tag.strip_prefix('v').with_context(|| format!("the newest release is tagged {tag}, which is not v and a version"))?;
-    let newest = semver::Version::parse(version).with_context(|| format!("the newest release is tagged {tag}"))?;
-    let this = semver::Version::parse(running).with_context(|| format!("this build's version is {running}"))?;
+    let newest = semver::Version::parse(&whole(version)).with_context(|| format!("the newest release is tagged {tag}"))?;
+    let this = semver::Version::parse(&whole(running)).with_context(|| format!("this build's version is {running}"))?;
     // Each zip is named skyward-, the tag, the phone's codename, and the
     // stock build the image is made on.
     let start = format!("skyward-{tag}-{codename}-");
@@ -217,7 +226,17 @@ mod tests {
         assert!(!newest(ANSWERED_013, "PD2254", "0.1.3").unwrap().newer, "the same version");
         assert!(!newest(ANSWERED_013, "PD2254", "0.2.0").unwrap().newer, "a build ahead of every release");
         assert!(newest(ANSWERED_013, "PD2254", "0.1.3-rc.1").unwrap().newer, "a build before the release it led to");
-        assert!(newest(ANSWERED_013, "PD2254", "0.1").is_err(), "a version this build cannot have");
+        assert!(newest(ANSWERED_013, "PD2254", "0.1").unwrap().newer, "a two-part build version");
+    }
+
+    #[test]
+    fn a_release_tagged_with_two_parts_is_read_as_a_whole_version() {
+        let two_part = ANSWERED_013.replace("v0.1.3", "v2.2");
+        let n = newest(&two_part, "PD2254", "2.2.0").unwrap();
+        assert_eq!(n.version, "2.2");
+        assert!(!n.newer, "the build of the same release");
+        assert!(newest(&two_part, "PD2254", "2.1.0").unwrap().newer, "a build before it");
+        assert!(!newest(&two_part, "PD2254", "2.2").unwrap().newer, "a two-part build of it");
     }
 
     #[test]

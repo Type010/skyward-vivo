@@ -12,7 +12,7 @@ use std::str::FromStr;
 use std::sync::Mutex;
 
 /// Version of this build, shown on the About page.
-pub const VERSION: &str = "2.1";
+pub const VERSION: &str = "2.2";
 
 const CPU: &str = "/sys/devices/system/cpu";
 const POWER_SUPPLY: &str = "/sys/class/power_supply";
