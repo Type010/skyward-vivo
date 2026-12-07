@@ -130,7 +130,7 @@ export KSUD_SO=/path/to/libksud.so
   内核版本伪装；
 - 修补并刷入、恢复原厂 `init_boot`。
 
-默认 KernelSU v3.3.1 不支持 `--spoof-release/--spoof-version`，所以内核版本
+默认的 KernelSU 目前不支持 `--spoof-release/--spoof-version`，所以内核版本
 伪装在 KernelSU 下显示为不支持；换用支持这两个参数的管理器后即可使用。
 屏蔽内核模块、shell root、adb 等选项同样按管理器能力显示。
 
