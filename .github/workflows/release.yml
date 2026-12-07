@@ -3,7 +3,7 @@ name: Release
 # A tag starting with v builds each vivo device's recovery, zips it, and
 # publishes the zips as a release; a manual run builds the devices without
 # publishing.
-run-name: "${{ inputs.title || github.event.head_commit.message || github.workflow }}"
+run-name: "Release · ${{ inputs.title || github.event.head_commit.message || github.workflow }}"
 on:
   push:
     tags: ["v*"]

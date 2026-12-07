@@ -1,7 +1,9 @@
 name: Build
 
-# A push to a branch is linted and tested. Tags and manual builds belong
-# to release.yml, which builds each device and publishes a tag's zips.
+# A push to a branch is linted and tested. A push to main also builds the
+# recovery images and keeps them as artifacts; tags and manual releases
+# belong to release.yml.
+run-name: "Build · ${{ github.event.head_commit.message || github.workflow }}"
 
 on:
   push:
@@ -10,6 +12,7 @@ on:
       - "*.md"
       - "**/*.md"
       - "assets/**"
+      - ".github/workflows/**"
       - ".github/release-notes/**"
       - "LICENSE"
 
@@ -36,3 +39,116 @@ jobs:
         run: cargo test --locked --workspace
       - name: Lint what runs on the phone
         run: cargo ndk -t arm64-v8a --platform 30 clippy --locked --workspace --all-targets -- -D warnings
+
+  tools:
+    name: Compile the recovery service and packer
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Build the recovery service for the phone
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward
+      - name: Build the second system's first program, static
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward-system-init --target-dir target/system-init
+      - name: Build the packer
+        run: cargo build --locked --release -p skyward-pack
+      - name: Gather them
+        run: |
+          mkdir tools
+          cp target/aarch64-linux-android/release/skyward target/release/skyward-pack tools/
+          cp target/system-init/aarch64-linux-android/release/system-init tools/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tools
+          path: tools/
+          if-no-files-found: error
+          retention-days: 1
+
+  devices:
+    name: List the devices
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      devices: ${{ steps.list.outputs.devices }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: list
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import glob
+          import json
+          import tomllib
+
+          devices = []
+          for path in sorted(glob.glob("devices/*.toml")):
+              with open(path, "rb") as f:
+                  config = tomllib.load(f)
+              if config.get("device", {}).get("brand") == "vivo":
+                  devices.append(path.rsplit("/", 1)[-1][:-5])
+          print("devices=" + json.dumps(devices, separators=(",", ":")))
+          PY
+
+  recovery:
+    name: Pack ${{ matrix.device }}
+    if: github.ref == 'refs/heads/main'
+    needs: [tools, devices]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ${{ fromJSON(needs.devices.outputs.devices) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: tools
+          path: tools
+      - name: Make the tools runnable
+        run: chmod +x tools/skyward tools/skyward-pack
+      - name: Fetch KernelSU's patcher
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/fetch-ksud.sh
+      - name: Read the stock build the recovery is made on
+        id: stock
+        run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" >> "$GITHUB_OUTPUT"
+      - name: Restore the stock recovery
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: stock/recovery.img
+          key: stock-recovery-${{ steps.stock.outputs.recovery }}
+      - name: Take the recovery partition out of the stock package
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: tools/skyward-pack stock --config "devices/${{ matrix.device }}.toml" --out stock/recovery.img
+      - name: Check the stock recovery
+        env:
+          RECOVERY: ${{ steps.stock.outputs.recovery }}
+        run: echo "$RECOVERY  stock/recovery.img" | sha256sum --check
+      - name: Pack the recovery
+        id: pack
+        env:
+          DEVICE: ${{ matrix.device }}
+          STOCK: ${{ steps.stock.outputs.version }}
+        run: |
+          name="skyward-${GITHUB_SHA::7}-$DEVICE-$STOCK"
+          mkdir out
+          tools/skyward-pack recovery --stock stock/recovery.img --binary tools/skyward --system-init tools/system-init \
+            --config "devices/$DEVICE.toml" --font resources/fonts/MiSansVF.ttf --mono resources/fonts/KirkMono-Regular.ttf \
+            --mono-license resources/fonts/KirkMono-OFL.txt \
+            --managers resources/ksud/managers.toml --out "out/$name.img"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - name: Zip the image
+        working-directory: out
+        env:
+          NAME: ${{ steps.pack.outputs.name }}
+        run: zip -9 "$NAME.zip" "$NAME.img"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: recovery-${{ matrix.device }}
+          path: out/${{ steps.pack.outputs.name }}.zip
+          archive: false
+          if-no-files-found: error
