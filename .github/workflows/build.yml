@@ -15,6 +15,10 @@ on:
       - ".github/workflows/**"
       - ".github/release-notes/**"
       - "LICENSE"
+      # A release commit changes the version, the lock and the notes; it
+      # is built by release.yml under its tag, not here as a main build.
+      - "Cargo.toml"
+      - "Cargo.lock"
 
 permissions:
   contents: read
