@@ -56,6 +56,24 @@ fi
 
 echo "== pack: skyward-vivo-$DEVICE.img"
 mkdir -p "$ROOT/out"
+manager_args=()
+if [ -n "${KSUD_SO:-}" ]; then
+  if [ ! -f "$KSUD_SO" ]; then
+    echo "no libksud.so at $KSUD_SO" >&2
+    exit 1
+  fi
+  manager_args=(--ksud "$KSUD_SO")
+else
+  managers=${KSUD_MANAGERS:-"$ROOT/resources/ksud/managers.toml"}
+  if [ ! -f "$managers" ]; then
+    echo "no managers manifest at $managers; set KSUD_MANAGERS to one" >&2
+    exit 1
+  fi
+  if [ ! -f "$ROOT/resources/ksud/libksud.so" ]; then
+    "$ROOT/scripts/fetch-ksud.sh"
+  fi
+  manager_args=(--managers "$managers")
+fi
 target/release/skyward-pack recovery \
   --stock "$STOCK" \
   --binary target/aarch64-linux-android/release/skyward \
@@ -64,6 +82,7 @@ target/release/skyward-pack recovery \
   --font resources/fonts/MiSansVF.ttf \
   --mono resources/fonts/KirkMono-Regular.ttf \
   --mono-license resources/fonts/KirkMono-OFL.txt \
+  "${manager_args[@]}" \
   --out "$ROOT/out/skyward-vivo-$DEVICE.img"
 
 ls -lh "$ROOT/out/skyward-vivo-$DEVICE.img"

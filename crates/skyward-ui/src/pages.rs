@@ -1,9 +1,9 @@
 use crate::app::{
     Action, BackupAt, BackupEnd, BackupJob, Check, ClashChoice, Confirm, Damage, Data, Dock, DownloadEnd, EraseStop, Field,
     FileKind, FileOp, FileTask, Fold, Folder, Frame, FsAction, FsChoice, FsRow, Have, HeroArt, Hit, Install, JobEnd, Keys,
-    KernelSuModule, KernelSuModules, Pick, Place, Region, Rows, Screen, SkywardCheck, SkywardEnd, SkywardJob, SkywardStage,
-    Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
-    ADDABLE, BACKUP_PARTS, DATA_OPENING, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, MEDIA_PART, SCREEN_OFF,
+    KernelSuModule, KernelSuModules, ManagerInfo, Pick, Place, Region, RootField, RootPick, RootSlot, RootSwitch, Rows, Screen,
+    SkywardCheck, SkywardEnd, SkywardJob, SkywardStage, Slider, Source, State, Switch, SystemsWork, Target, UsbDrive, UsbLink, Wipe,
+    ADDABLE, BACKUP_PARTS, DATA_OPENING, DATA_PART, DATA_PARTITION, DOWNLOADS, FASTBOOT_CHOICES, KMIS, MEDIA_PART, SCREEN_OFF,
     TARGETS, TIME_ZONES, UTC, WIPES, installs, listed, starting,
 };
 use crate::canvas::Canvas;
@@ -82,6 +82,8 @@ pub fn render(screen: Screen, cx: &Ctx) -> Frame {
         Screen::BackupJob => backup_job(cx),
         Screen::Advanced => advanced(cx),
         Screen::Modules => modules(cx),
+        Screen::Root => root(cx),
+        Screen::RootAdvanced => root_advanced(cx),
         Screen::Files => files(cx),
         Screen::FileInfo => file_info(cx),
         Screen::Permissions => permissions(cx),
@@ -1919,24 +1921,32 @@ pub fn advanced(cx: &Ctx) -> Frame {
     let (t, f, l) = (cx.t, cx.f, cx.state.lang);
     let mut c = page(cx);
     let top = t.m.content_top;
-    let tools = widgets::list(&mut c, t, f, top, &[
+    let mut rows = vec![
         Row::new(l.pick(texts::page::FILES)).icon(BLUE, Icon::Folder),
         Row::new(l.pick(texts::page::TERMINAL)).icon(SLATE, Icon::Terminal),
         Row::new(l.pick(texts::page::RELABEL)).icon(PURPLE, Icon::Shield),
         Row::new(l.pick(texts::page::FILESYSTEMS)).icon(RED, Icon::Mount),
         Row::new(l.pick(texts::page::LOGS)).icon(ORANGE, Icon::Log),
         Row::new(modules_word(l)).icon(PURPLE, Icon::Shield),
-        Row::new(l.pick(texts::page::UPDATE)).icon(GREEN, Icon::Layers).trail(Trail::Value(update_value(cx))),
-    ]);
-    let out = hits(&tools.rows, &[
+    ];
+    let mut actions = vec![
         Action::Open(Screen::Files),
         Action::Open(Screen::Terminal),
         Action::Open(Screen::Relabel),
         Action::Open(Screen::Filesystems),
         Action::Open(Screen::Logs),
         Action::Open(Screen::Modules),
-        Action::Open(Screen::Update),
-    ]);
+    ];
+    // The patch page is offered only where the recovery was built with a
+    // patcher to use.
+    if cx.state.root.available {
+        rows.push(Row::new(root_word(l)).icon(RED, Icon::Shield));
+        actions.push(Action::Open(Screen::Root));
+    }
+    rows.push(Row::new(l.pick(texts::page::UPDATE)).icon(GREEN, Icon::Layers).trail(Trail::Value(update_value(cx))));
+    actions.push(Action::Open(Screen::Update));
+    let tools = widgets::list(&mut c, t, f, top, &rows);
+    let out = hits(&tools.rows, &actions);
     Frame::new(t, c, out, l.pick(texts::page::ADVANCED), top)
 }
 
@@ -2040,6 +2050,329 @@ pub fn modules(cx: &Ctx) -> Frame {
         y = widgets::footnote(&mut c, t, f, y, why);
     }
     Frame::new(t, fit(c, t, y), out, title, top)
+}
+
+fn root_word(l: Lang) -> &'static str {
+    l.among("KernelSU 修补", "KernelSU 修補", "KernelSU patch")
+}
+
+fn root_slot_word(l: Lang, slot: RootSlot, current: Option<Slot>) -> String {
+    let letter = |slot: Option<Slot>| slot.map_or("-", |slot| slot.letter());
+    match slot {
+        RootSlot::Current => l.among(
+            format!("当前槽位 ({})", letter(current)),
+            format!("目前槽位 ({})", letter(current)),
+            format!("Current slot ({})", letter(current)),
+        ),
+        RootSlot::Other => {
+            let other = current.map(Slot::other);
+            l.among(
+                format!("另一个槽位 ({})", letter(other)),
+                format!("另一個槽位 ({})", letter(other)),
+                format!("The other slot ({})", letter(other)),
+            )
+        }
+        RootSlot::Both => l.among("两个槽位 (a + b)", "兩個槽位 (a + b)", "Both slots (a + b)").to_string(),
+    }
+}
+
+/// The manager's LKM patcher, the slots it works on, and its options.
+pub fn root(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let mut c = long_page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let title = root_word(l);
+    let r = &s.root;
+    let m = &t.m;
+
+    let mut y = top;
+    if !r.available {
+        y = widgets::paragraph(
+            &mut c,
+            t,
+            f,
+            y,
+            l.among(
+                "这个 recovery 构建时没有内置修补器。",
+                "這個 recovery 建置時沒有內建修補器。",
+                "This recovery was built without a patcher.",
+            ),
+        );
+        return Frame::new(t, fit(c, t, y), out, title, top);
+    }
+
+    let manager = r.managers.get(r.manager);
+    let manager_name = manager.map_or("-", |manager| manager.name.as_str());
+    let subtitle = manager.and_then(|manager| manager.version.as_deref()).unwrap_or("");
+
+    let mut anchors = [Rect::new(0.0, 0.0, 0.0, 0.0); 3];
+    y = widgets::section(&mut c, t, f, y, l.among("补丁器", "修補器", "Patcher"));
+    let tone = if r.pick == Some(RootPick::Manager) { Tone::page(&t.pressed()) } else { Tone::page(t) };
+    let manager_row = [Row::new(l.among("管理器", "管理器", "Manager"))
+        .subtitle(subtitle)
+        .trail(Trail::Choice(manager_name))];
+    let block = widgets::list_toned(&mut c, t, f, y, &manager_row, &tone);
+    anchors[0] = block.rows[0];
+    out.extend(hits(&block.rows, &[Action::RootPick(RootPick::Manager)]));
+    y = block.bottom;
+
+    y = widgets::section(&mut c, t, f, y, l.among("目标", "目標", "Target"));
+    let slot_word = root_slot_word(l, r.slot, cx.info.slot);
+    let auto = l.among("自动", "自動", "Auto");
+    let kmi = r.kmi.as_deref().unwrap_or(auto);
+    let rows = [
+        Row::new(l.among("安装槽位", "安裝槽位", "Install slot")).trail(Trail::Choice(&slot_word)),
+        Row::new("KMI").trail(Trail::Choice(kmi)),
+    ];
+    let block = widgets::list(&mut c, t, f, y, &rows);
+    anchors[1] = block.rows[0];
+    anchors[2] = block.rows[1];
+    out.extend(hits(&block.rows, &[Action::RootPick(RootPick::Slot), Action::RootPick(RootPick::Kmi)]));
+    y = block.bottom;
+
+    let boot = match cx.info.boot.unlocked {
+        Some(true) => l.among("已解锁", "已解鎖", "Unlocked"),
+        Some(false) => l.among("已锁定", "已鎖定", "Locked"),
+        None => l.among("未知", "未知", "Unknown"),
+    };
+    let verified = cx.info.boot.verified.as_deref().unwrap_or("-");
+    y = widgets::footnote(&mut c, t, f, y, &format!("bootloader: {boot}  verifiedbootstate: {verified}"));
+
+    let mut set = 0;
+    if r.allow_shell {
+        set += 1;
+    }
+    if r.enable_adbd {
+        set += 1;
+    }
+    if !r.block_modules.trim().is_empty() {
+        set += 1;
+    }
+    if r.spoof {
+        set += 1;
+    }
+    let summary = match set {
+        0 => l.among("未设置", "未設定", "None set").to_string(),
+        set => l.among(format!("已设置 {set} 项"), format!("已設定 {set} 項"), format!("{set} set")),
+    };
+    y = widgets::section(&mut c, t, f, y, l.among("选项", "選項", "Options"));
+    let block = widgets::list(
+        &mut c,
+        t,
+        f,
+        y,
+        &[Row::new(l.among("更多选项", "更多選項", "More options")).subtitle(&summary)],
+    );
+    out.extend(hits(&block.rows, &[Action::RootAdvanced]));
+    y = block.bottom + m.card_gap;
+
+    let busy = r.busy;
+    let patch = Row::new(l.among("修补并刷入", "修補並刷入", "Patch and flash")).icon(RED, Icon::Shield);
+    let restore = Row::new(l.among("恢复原厂 init_boot", "恢復原廠 init_boot", "Restore stock init_boot")).icon(SLATE, Icon::Restore);
+    let block = widgets::list(&mut c, t, f, y, &[patch, restore]);
+    let actions = if busy {
+        let waiting = Action::Unavailable(l.among("正在处理", "正在處理", "Working"));
+        vec![waiting, waiting]
+    } else {
+        vec![Action::PatchRoot, Action::RestoreRoot]
+    };
+    out.extend(hits(&block.rows, &actions));
+    y = block.bottom;
+
+    if let Some((slot, done, total)) = &r.progress {
+        let percent = (*done as f64 / *total as f64 * 100.0).clamp(0.0, 100.0);
+        y = widgets::footnote(
+            &mut c,
+            t,
+            f,
+            y,
+            &l.among(
+                format!("{slot} 槽 {percent:.0}%"),
+                format!("{slot} 槽 {percent:.0}%"),
+                format!("slot {slot} {percent:.0}%"),
+            ),
+        );
+    }
+    if let Some(backup) = &r.backup {
+        y = widgets::footnote(&mut c, t, f, y, &format!("stock: {backup}"));
+    }
+    if let Some(result) = &r.result {
+        y = widgets::footnote(&mut c, t, f, y, result);
+    }
+    if let Some(error) = &r.error {
+        y = widgets::footnote(&mut c, t, f, y, error);
+    }
+
+    if let Some(kind) = r.pick {
+        let (names, chosen) = match kind {
+            RootPick::Manager => (r.managers.iter().map(|manager| manager.name.clone()).collect(), Some(r.manager)),
+            RootPick::Slot => (
+                vec![
+                    root_slot_word(l, RootSlot::Current, cx.info.slot),
+                    root_slot_word(l, RootSlot::Other, cx.info.slot),
+                    root_slot_word(l, RootSlot::Both, cx.info.slot),
+                ],
+                Some(match r.slot {
+                    RootSlot::Current => 0,
+                    RootSlot::Other => 1,
+                    RootSlot::Both => 2,
+                }),
+            ),
+            RootPick::Kmi => {
+                let mut names = Vec::with_capacity(KMIS.len() + 1);
+                names.push(auto.to_string());
+                names.extend(KMIS.iter().map(|kmi| (*kmi).to_string()));
+                let chosen = r.kmi.as_deref().and_then(|kmi| KMIS.iter().position(|known| *known == kmi)).map_or(0, |at| at + 1);
+                (names, Some(chosen))
+            }
+        };
+        if !names.is_empty() {
+            out.clear();
+            out.push(Hit {
+                rect: Rect::new(0.0, 0.0, m.w as f32, m.h as f32),
+                action: Action::RootClose,
+            });
+            let held = (0..names.len()).find(|&at| s.held == Some(Action::RootTake(kind, at)));
+            let visible: Vec<&str> = names.iter().map(String::as_str).collect();
+            let rects = widgets::choices(&mut c, t, f, anchors[kind as usize], &visible, chosen, held);
+            let actions: Vec<Action> = (0..names.len()).map(|at| Action::RootTake(kind, at)).collect();
+            out.extend(hits(&rects, &actions));
+            if let Some(bottom) = rects.iter().map(|rect| rect.y + rect.h).reduce(f32::max) {
+                y = y.max(bottom);
+            }
+        }
+    }
+
+    Frame::new(t, fit(c, t, y), out, title, top)
+}
+
+/// The patcher's options: shell root, adb at boot, blocked modules, and
+/// the kernel version it reports.
+pub fn root_advanced(cx: &Ctx) -> Frame {
+    let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
+    let r = &s.root;
+    let mut c = page(cx);
+    let mut out = Vec::new();
+    let top = t.m.content_top;
+    let m = &t.m;
+    let title = l.among("更多选项", "更多選項", "More options");
+    let field = |y: f32| Rect::new(m.margin, y, m.w as f32 - m.margin * 2.0, m.dp(56.0));
+    let manager = r.managers.get(r.manager);
+    let allow = manager.is_some_and(|manager| manager.supports("allow-shell"));
+    let adb = manager.is_some_and(|manager| manager.supports("enable-adbd"));
+    let blocked = manager.is_some_and(|manager| manager.supports("block-module"));
+    let spoof = manager.is_some_and(ManagerInfo::supports_spoof);
+    let unsupported = l.among("不支持", "不支援", "Unsupported");
+    let mut caret = None;
+    let mut y = top;
+
+    y = widgets::section(&mut c, t, f, y, l.among("选项", "選項", "Options"));
+    let rows = [
+        Row::new(l.among("总是允许 shell root", "總是允許 shell root", "Always allow shell root"))
+            .trail(if allow { Trail::Switch(r.allow_shell) } else { Trail::Text(unsupported) }),
+        Row::new(l.among("启动时强制启用 adb", "啟動時強制啟用 adb", "Force adb on at boot"))
+            .trail(if adb { Trail::Switch(r.enable_adbd) } else { Trail::Text(unsupported) }),
+        Row::new(l.among("内核版本伪装", "核心版本偽裝", "Kernel version spoof"))
+            .trail(if spoof { Trail::Switch(r.spoof) } else { Trail::Text(unsupported) }),
+    ];
+    let actions = [
+        if allow {
+            Action::RootToggle(RootSwitch::AllowShell)
+        } else {
+            Action::Unavailable(l.among("当前管理器不支持总是允许 shell root。", "目前管理器不支援總是允許 shell root。", "This manager cannot always allow shell root."))
+        },
+        if adb {
+            Action::RootToggle(RootSwitch::EnableAdbd)
+        } else {
+            Action::Unavailable(l.among("当前管理器不支持强制启用 adb。", "目前管理器不支援強制啟用 adb。", "This manager cannot force adb on."))
+        },
+        if spoof {
+            Action::RootToggle(RootSwitch::Spoof)
+        } else {
+            Action::Unavailable(l.among("当前管理器不支持内核版本伪装。", "目前管理器不支援核心版本偽裝。", "This manager cannot spoof the kernel version."))
+        },
+    ];
+    let block = widgets::list(&mut c, t, f, y, &rows);
+    out.extend(hits(&block.rows, &actions));
+    y = block.bottom;
+
+    y = widgets::section(&mut c, t, f, y, l.among("屏蔽内核模块", "封鎖核心模組", "Block kernel modules"));
+    if blocked {
+        let (below, typed) = widgets::text_field(&mut c, t, f, y, &r.block_modules);
+        out.push(Hit {
+            rect: field(y),
+            action: Action::RootTypeInto(RootField::BlockModules),
+        });
+        if r.field == Some(RootField::BlockModules) {
+            caret = Some(typed);
+        }
+        y = widgets::footnote(
+            &mut c,
+            t,
+            f,
+            below,
+            l.among("空格或逗号分隔，例如 oplus_secure_guard。", "空格或逗號分隔，例如 oplus_secure_guard。", "Separate with spaces or commas, such as oplus_secure_guard."),
+        );
+    } else {
+        y = widgets::footnote(
+            &mut c,
+            t,
+            f,
+            y,
+            l.among("当前管理器不支持屏蔽内核模块。", "目前管理器不支援封鎖核心模組。", "This manager cannot block kernel modules."),
+        );
+    }
+
+    y = widgets::section(&mut c, t, f, y, l.among("内核版本伪装", "核心版本偽裝", "Kernel version spoof"));
+    if spoof {
+        let (below, typed) = widgets::text_field(&mut c, t, f, y, &r.spoof_release);
+        out.push(Hit {
+            rect: field(y),
+            action: Action::RootTypeInto(RootField::SpoofRelease),
+        });
+        if r.field == Some(RootField::SpoofRelease) {
+            caret = Some(typed);
+        }
+        let release = widgets::footnote(
+            &mut c,
+            t,
+            f,
+            below,
+            l.among("release，例如 5.15.149-android13-8。", "release，例如 5.15.149-android13-8。", "release, such as 5.15.149-android13-8."),
+        );
+        let (below, typed) = widgets::text_field(&mut c, t, f, release + m.card_gap, &r.spoof_version);
+        out.push(Hit {
+            rect: field(release + m.card_gap),
+            action: Action::RootTypeInto(RootField::SpoofVersion),
+        });
+        if r.field == Some(RootField::SpoofVersion) {
+            caret = Some(typed);
+        }
+        widgets::footnote(
+            &mut c,
+            t,
+            f,
+            below,
+            l.among("version，例如 #1 SMP PREEMPT。两项都要填写。", "version，例如 #1 SMP PREEMPT。兩項都要填寫。", "version, such as #1 SMP PREEMPT. Both are needed."),
+        );
+    } else {
+        widgets::footnote(
+            &mut c,
+            t,
+            f,
+            y,
+            l.among("当前管理器不支持内核版本伪装。", "目前管理器不支援核心版本偽裝。", "This manager cannot spoof the kernel version."),
+        );
+    }
+
+    if r.field.is_some() {
+        keyboard_hits(&mut c, t, f, s, l.pick(texts::common::DONE), &mut out);
+    }
+    Frame {
+        caret,
+        ..Frame::new(t, c, out, title, top)
+    }
 }
 
 fn module_subtitle(module: &KernelSuModule) -> String {

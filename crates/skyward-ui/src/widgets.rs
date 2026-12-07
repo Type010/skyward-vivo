@@ -1736,7 +1736,7 @@ fn updown(c: &mut Canvas, t: &Theme, right: f32, cy: f32, color: Rgba) {
 // where the words start and how big they are, the tick's centre from the
 // right edge and its stroke, and the deviation of the blur that makes its
 // shadow.
-const CHOICES_W: f32 = 286.0;
+const CHOICES_MIN_W: f32 = 120.0;
 const CHOICES_RIGHT: f32 = 16.7;
 const CHOICES_DROP: f32 = 15.0;
 const CHOICES_RADIUS: f32 = 24.0;
@@ -1755,7 +1755,15 @@ const CHOICES_SHADOW: f32 = 10.7;
 #[allow(clippy::too_many_arguments)]
 pub fn choices(c: &mut Canvas, t: &Theme, f: &Fonts, row: Rect, names: &[&str], chosen: Option<usize>, held: Option<usize>) -> Vec<Rect> {
     let m = &t.m;
-    let (w, item, pad, r) = (m.dp(CHOICES_W), m.dp(CHOICE_H), m.dp(CHOICES_PAD), m.dp(CHOICES_RADIUS));
+    let text_px = m.dp(CHOICE_PX);
+    let widest = names
+        .iter()
+        .map(|name| c.text_width(&f.heading, name, text_px))
+        .fold(0.0, f32::max);
+    let wanted = m.dp(CHOICE_TEXT_X) + widest + m.dp(TICK_RIGHT) + m.dp(16.0);
+    let room = m.w as f32 - m.dp(CHOICES_RIGHT) - m.margin;
+    let w = wanted.max(m.dp(CHOICES_MIN_W)).min(room);
+    let (item, pad, r) = (m.dp(CHOICE_H), m.dp(CHOICES_PAD), m.dp(CHOICES_RADIUS));
     let (x, y) = (row.x + row.w - m.dp(CHOICES_RIGHT) - w, row.y + m.dp(CHOICES_DROP));
     let h = pad * 2.0 + item * names.len() as f32;
     let rects: Vec<Rect> = (0..names.len()).map(|i| Rect::new(x, y + pad + item * i as f32, w, item)).collect();
@@ -3170,10 +3178,10 @@ mod tests {
     }
 
     #[test]
-    fn a_list_of_choices_opens_where_the_stock_one_does_and_ticks_the_one_taken() {
+    fn a_list_of_choices_is_as_wide_as_its_longest_choice_and_ticks_the_one_taken() {
         // The 17 Ultra, three pixels a dp: its row of protections spans
         // 621 to 797, the arrows after its value 1086..1116 by 685..731,
-        // and its list 256..1114 from 666, the tick 1003..1040 by 741..771.
+        // and its list opens to the row's right edge, as wide as its text.
         let t = Theme::light(1200, 2608, 3.0);
         let f = crate::font::bundled();
         let mut c = Canvas::filled(1200, 2608, t.pal.bg);
@@ -3184,13 +3192,21 @@ mod tests {
         assert!((arrows.2 - 1116.0).abs() <= 1.0 && (w - 30.0).abs() <= 1.5 && (h - 46.0).abs() <= 1.5, "arrows {arrows:?}");
         assert!((cy - (row.y + row.h / 2.0)).abs() <= 1.0, "the arrows centred on the row: {cy}");
         let stock = Rect::new(36.0, 621.0, 1128.0, 176.0);
-        let picks = choices(&mut c, &t, &f, stock, &["无", "WPA/WPA2-Personal", "WPA3-Personal"], Some(0), None);
+        let names = ["无", "WPA/WPA2-Personal", "WPA3-Personal"];
+        let picks = choices(&mut c, &t, &f, stock, &names, Some(0), None);
         let (first, last) = (picks[0], picks[2]);
-        assert!((first.x - 256.0).abs() <= 0.5 && (first.x + first.w - 1114.0).abs() <= 0.5, "across {}..{}", first.x, first.x + first.w);
+        let text_px = t.m.dp(CHOICE_PX);
+        let widest = names.iter().map(|name| c.text_width(&f.heading, name, text_px)).fold(0.0, f32::max);
+        let wanted = t.m.dp(CHOICE_TEXT_X) + widest + t.m.dp(TICK_RIGHT) + t.m.dp(16.0);
+        let room = t.m.w as f32 - t.m.dp(CHOICES_RIGHT) - t.m.margin;
+        let expected = wanted.max(t.m.dp(CHOICES_MIN_W)).min(room);
+        assert!((first.w - expected).abs() <= 0.5, "as wide as its longest choice: {}", first.w);
+        assert!((first.x + first.w - 1114.0).abs() <= 0.5, "to the row's right edge: {}..{}", first.x, first.x + first.w);
         assert!((first.y - 690.0).abs() <= 0.5 && (last.y + last.h - 1083.0).abs() <= 0.5, "down {}..{}", first.y, last.y + last.h);
-        let tick = ink_box(&c, Rect::new(990.0, first.y, 60.0, first.h), |p| p[2] > 200 && p[0] < 150);
+        let tick = ink_box(&c, Rect::new(first.x + first.w - 120.0, first.y, 120.0, first.h), |p| p[2] > 200 && p[0] < 150);
         let centre = ((tick.0 + tick.2) / 2.0, (tick.1 + tick.3) / 2.0);
-        assert!((centre.0 - 1021.4).abs() <= 1.5 && (centre.1 - 755.9).abs() <= 1.5, "the tick centred where the stock one is: {centre:?}");
+        let tick_x = first.x + first.w - t.m.dp(TICK_RIGHT);
+        assert!((centre.0 - tick_x).abs() <= 1.5 && (centre.1 - 755.9).abs() <= 1.5, "the tick beside the choice taken: {centre:?}");
         assert!((tick.2 - tick.0 - 37.0).abs() <= 2.0 && (tick.3 - tick.1 - 30.0).abs() <= 2.0, "and as big: {tick:?}");
     }
 

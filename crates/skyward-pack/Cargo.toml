@@ -20,11 +20,13 @@ hex = { workspace = true }
 # whatever gives it the partition's bytes.
 rust-fs-core = "0.4.4"
 rust-fs-erofs = "0.6.0"
+serde = { workspace = true }
 sha2 = "0.10.9"
 skyward-bootimg = { path = "../skyward-bootimg" }
 skyward-config = { path = "../skyward-config" }
 skyward-programs = { path = "../skyward-programs" }
 tempfile = "3.27.0"
+toml = { workspace = true }
 ureq = { version = "=3.5.0", default-features = false, features = ["rustls"] }
 zip = { version = "8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 # Takes the stock recovery partition out of a full update package on its

@@ -9,6 +9,7 @@ use crate::merge;
 use crate::partwork;
 use crate::pty;
 use crate::readings::{Reading, Readings};
+use crate::root;
 use crate::secure;
 use crate::services;
 use crate::settings;
@@ -36,9 +37,9 @@ use skyward_sys::uevent;
 use skyward_systems::Who;
 use skyward_ui::app::{
     App, Asked, BackupAt, BackupEnd, BackupEntry, BackupRefusal, ClashChoice, Data, DownloadEnd, Effect, EraseStop, FileKind,
-    FileOp, FileRow, FileTask, FsAction, FsRow, Have, Held, ItemEnd, ItemState, JobEnd, Keys, MountFailure, Part, PartKind,
-    PartStop, Place, RenameRefused, Screen, Shot, SkywardEnd, SkywardStage, Target, UsbDrive, UsbLink, Wipe, DATA_OPENING,
-    DATA_PARTITION, DOWNLOADS, INSTALL_UNFINISHED, USB_DRIVE,
+    FileOp, FileRow, FileTask, FsAction, FsRow, Have, Held, ItemEnd, ItemState, JobEnd, Keys, ManagerInfo, MountFailure, Part, PartKind,
+    PartStop, Place, RenameRefused, RootEnd, RootOptions, RootSlot, Screen, Shot, SkywardEnd, SkywardStage, Target, UsbDrive, UsbLink,
+    Wipe, DATA_OPENING, DATA_PARTITION, DOWNLOADS, INSTALL_UNFINISHED, USB_DRIVE,
 };
 use skyward_ui::fmt::TimeZone;
 use skyward_ui::settings::Keeper;
@@ -56,6 +57,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// How long init may take to hand the USB port to another function: the
 /// program behind the new one has to start and get ready first.
 const USB_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The slots the patcher page chose, as the worker names them.
+fn root_slots(slot: RootSlot) -> root::Slots {
+    match slot {
+        RootSlot::Current => root::Slots::Current,
+        RootSlot::Other => root::Slots::Other,
+        RootSlot::Both => root::Slots::Both,
+    }
+}
 
 /// How long the page shows that the work the system asked for is done
 /// before the phone starts the system or powers off.
@@ -1288,6 +1298,8 @@ struct Pages<'a> {
     /// its full package.
     system_checker: Option<updates::Worker>,
     system_downloader: Option<updates::Worker>,
+    /// Patching the current slot's init_boot with a bundled patcher.
+    root_worker: Option<root::Worker>,
     /// The terminal page's shell, from when the page first asks for one.
     shell: Option<pty::Shell>,
     /// The USB drive plugged in, looked for each second.
@@ -1354,6 +1366,21 @@ impl<'a> Pages<'a> {
         app.set_screen_corners(cfg.display.corner_radius as f32);
         let identity = crate::identity::read().unwrap_or_default();
         app.set_identity(identity.serial);
+        let managers = root::managers().unwrap_or_else(|e| {
+            let _ = skyward_sys::kmsg(&format!("the managers this recovery carries do not read: {e:#}"));
+            Vec::new()
+        });
+        app.set_root_managers(
+            managers
+                .into_iter()
+                .map(|manager| ManagerInfo {
+                    id: manager.id,
+                    name: manager.name,
+                    version: manager.version,
+                    features: manager.features,
+                })
+                .collect(),
+        );
         // The settings kept from the starts before are back before the first
         // frame, and before file transfer starts with its switch and the time
         // zone. The pages speak the language chosen then, or else the one the
@@ -1516,6 +1543,7 @@ impl<'a> Pages<'a> {
             skyward_updater: None,
             system_checker: None,
             system_downloader: None,
+            root_worker: None,
             shell: None,
             plugged: None,
             seen: None,
@@ -1717,6 +1745,7 @@ impl<'a> Pages<'a> {
         self.keep_settings(now)?;
         self.skyward_told(now)?;
         self.system_told(now)?;
+        self.root_told(now);
         self.decrypt_told(now)?;
         self.shell_told()?;
         self.take_in(drive_told, now)?;
@@ -1916,6 +1945,9 @@ impl<'a> Pages<'a> {
         if let Some(s) = &self.systems_worker {
             fds.push(s.fd());
         }
+        if let Some(r) = &self.root_worker {
+            fds.push(r.fd());
+        }
         fds.push(self.readings.fd());
         wait(&fds, timeout)
     }
@@ -1939,6 +1971,7 @@ impl<'a> Pages<'a> {
             || self.skyward_updater.is_some()
             || self.system_checker.is_some()
             || self.system_downloader.is_some()
+            || self.root_worker.is_some()
             || systems_busy;
         let joining = self.app.state.wlan.as_ref().and_then(|w| w.joined.as_ref()).is_some_and(|j| matches!(j.stage, Joining::Joining | Joining::Addressing));
         let running = match &self.shell {
@@ -2479,6 +2512,47 @@ impl Pages<'_> {
         Ok(())
     }
 
+    /// How patching or restoring init_boot ended.
+    fn root_told(&mut self, now: u64) {
+        let told = self.root_worker.as_ref().map(root::Worker::events).unwrap_or_default();
+        let mut ended = false;
+        for ev in told {
+            match ev {
+                root::Event::Progress { slot, done, total } => self.app.root_progress(slot.letter(), done, total),
+                root::Event::Ended(result) => {
+                    let end = match result {
+                        Ok(outcome) => {
+                            let _ = skyward_sys::kmsg(&format!("the work on init_boot ended: {outcome:?}"));
+                            let slots = outcome.slots.iter().map(|slot| slot.letter()).collect::<Vec<_>>().join(", ");
+                            let backups = outcome.backups.iter().map(|at| at.display().to_string()).collect::<Vec<_>>().join(", ");
+                            let patched = outcome.patched.iter().map(|at| at.display().to_string()).collect::<Vec<_>>().join(", ");
+                            if !outcome.patched.is_empty() {
+                                RootEnd::Patched {
+                                    slots,
+                                    backup: backups,
+                                    patched,
+                                }
+                            } else if !outcome.backups.is_empty() {
+                                RootEnd::Restored { slots, backup: backups }
+                            } else {
+                                RootEnd::Failed("the work on init_boot did nothing".into())
+                            }
+                        }
+                        Err(why) => {
+                            let _ = skyward_sys::kmsg(&format!("init_boot was not written: {why}"));
+                            RootEnd::Failed(why)
+                        }
+                    };
+                    self.app.root_ended(end, now);
+                    ended = true;
+                }
+            }
+        }
+        if ended {
+            self.root_worker = None;
+        }
+    }
+
     /// How opening the data partition, or a user's own files in it, ended.
     fn decrypt_told(&mut self, now: u64) -> Result<()> {
         let Some(ended) = self.decryptor.as_ref().and_then(Decryptor::ended) else { return Ok(()) };
@@ -2752,6 +2826,48 @@ impl Pages<'_> {
                 } else {
                     let read = kernelsu::read().map_err(|e| format!("{e:#}"));
                     self.app.set_modules(read);
+                }
+            }
+            Effect::RootPatch { manager, options } => {
+                let started = (|| {
+                    ensure!(self.installer.is_none(), "an installer is running already");
+                    ensure!(self.eraser.is_none(), "the data partition is being erased already");
+                    ensure!(self.part_worker.is_none(), "a partition is being worked on already");
+                    ensure!(self.merger.is_none(), "an update is being merged already");
+                    ensure!(self.backuper.is_none(), "a backup or restore is running already");
+                    ensure!(self.root_worker.is_none(), "init_boot is being written already");
+                    let RootOptions { slot, kmi, allow_shell, enable_adbd, block_modules, spoof, spoof_release, spoof_version } = options;
+                    let block_modules = block_modules
+                        .split(|c: char| c == ',' || c.is_whitespace())
+                        .filter(|module| !module.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    let spoof_release = spoof.then_some(spoof_release).filter(|release| !release.trim().is_empty());
+                    let spoof_version = spoof.then_some(spoof_version).filter(|version| !version.trim().is_empty());
+                    root::Worker::start(root::Task::Patch {
+                        manager,
+                        slots: root_slots(slot),
+                        options: root::Options { kmi, allow_shell, enable_adbd, block_modules, spoof_release, spoof_version },
+                    })
+                })();
+                match started {
+                    Ok(worker) => self.root_worker = Some(worker),
+                    Err(e) => self.app.root_ended(RootEnd::Failed(format!("{e:#}")), now),
+                }
+            }
+            Effect::RootRestore { slot } => {
+                let started = (|| {
+                    ensure!(self.installer.is_none(), "an installer is running already");
+                    ensure!(self.eraser.is_none(), "the data partition is being erased already");
+                    ensure!(self.part_worker.is_none(), "a partition is being worked on already");
+                    ensure!(self.merger.is_none(), "an update is being merged already");
+                    ensure!(self.backuper.is_none(), "a backup or restore is running already");
+                    ensure!(self.root_worker.is_none(), "init_boot is being written already");
+                    root::Worker::start(root::Task::Restore { slots: root_slots(slot) })
+                })();
+                match started {
+                    Ok(worker) => self.root_worker = Some(worker),
+                    Err(e) => self.app.root_ended(RootEnd::Failed(format!("{e:#}")), now),
                 }
             }
             Effect::ReadUpdate => {

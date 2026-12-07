@@ -36,6 +36,9 @@ bootloader，可能导致数据丢失或设备无法启动；请先备份，并�
 - 首页底部「系统更新」向 vivo 服务器查询最新系统，下载全量包到内部存储后可直接安装。
 - 更新后按需保留并回刷 recovery，处理 A/B 槽位和合并标志。
 - 高级设置可读取 `/data/adb/modules`，查看并启用或禁用 KernelSU 模块。
+- 默认内置 KernelSU 的 LKM 修补器；高级设置里可用下拉选择管理器、安装槽位
+  和 KMI，并设置 shell root、adb、屏蔽内核模块、内核版本伪装等选项。修补前
+  保存原厂镜像，并可恢复原厂 `init_boot`。
 - fastbootd 使用原厂 USB gadget 配置启动，不再依赖 EDL 重启。
 
 ## 构建
@@ -75,6 +78,66 @@ export STOCK_RECOVERY="$PWD/stock/recovery.img"
 
 不要刷入其他机型的镜像。镜像中包含原厂 recovery 的内核、ramdisk 和 vendor
 组件，发布或再分发前请自行确认原厂内容的授权。
+
+### 内置修补器与管理器
+
+`resources/ksud/managers.toml` 是构建期的管理器清单，默认只有 KernelSU：
+
+```toml
+[[manager]]
+id = "kernelsu"
+name = "KernelSU"
+version = "3.3.1"
+ksud = "libksud.so"
+```
+
+`build.sh` 把它传给打包器，并在 ramdisk 中生成
+`skyward/managers.toml`、`skyward/managers/<id>/ksud`。镜像只带修补器，
+不带管理器 APK。
+
+仓库不保存 KernelSU 的 `libksud.so`。本机构建缺少该文件时 `build.sh` 会调用
+`scripts/fetch-ksud.sh`，从 KernelSU 官方 Release 下载 APK 并提取、校验
+arm64 `libksud.so`；GitHub 的 Release 构建也会先运行这个脚本。
+
+脚本默认拉取**官方最新 Release**，所以下一次构建会自动用最新版。需要可复现
+的构建时，用 `KSUD_RELEASE=v3.3.1` 固定到某个 tag；脚本会把实际版本和
+SHA-256 打印在构建日志里。
+
+增加其他管理器：
+
+1. 把它的 arm64 `libksud.so` 放到 `resources/ksud/` 或任意路径；
+2. 在 `managers.toml` 增加一个 `[[manager]]`，至少填写 `id`、`name`、`ksud`；
+3. 重新构建。
+
+修补器必须兼容 KernelSU 的
+`boot-patch -b <镜像> -o <输出目录> --out-name <文件名> [--kmi <KMI>]`。
+构建会探测它支持的参数，Recovery 里只有支持的选项才会启用。
+
+也可以用环境变量覆盖：
+
+```bash
+# 换一份管理器清单
+export KSUD_MANAGERS=/path/to/managers.toml
+
+# 或者只给一个修补器，不经过清单
+export KSUD_SO=/path/to/libksud.so
+```
+
+高级设置里的「KernelSU 修补」提供：
+
+- 管理器、安装槽位（当前/另一个/两个）、KMI 下拉选择；
+- 「更多选项」页：总是允许 shell root、启动时强制启用 adb、屏蔽内核模块、
+  内核版本伪装；
+- 修补并刷入、恢复原厂 `init_boot`。
+
+默认 KernelSU v3.3.1 不支持 `--spoof-release/--spoof-version`，所以内核版本
+伪装在 KernelSU 下显示为不支持；换用支持这两个参数的管理器后即可使用。
+屏蔽内核模块、shell root、adb 等选项同样按管理器能力显示。
+
+修补只写选中的 `init_boot`，不改 `boot` 或 `vbmeta`。bootloader 必须已解锁；
+修补前会把每个槽位的原厂镜像保存到
+`/sdcard/skyward-root/init_boot_stock_<a|b>.img`（内部存储可写时），失败或
+需要回退时可在同一页面恢复。
 
 ## 适配其他机型
 

@@ -52,6 +52,7 @@ mod power;
 mod prefs;
 mod reboot;
 mod relabel;
+mod root;
 mod scroll;
 mod skyward;
 mod state;
@@ -75,6 +76,7 @@ pub use mount::*;
 pub use prefs::*;
 pub use reboot::*;
 pub use relabel::*;
+pub use root::*;
 pub use skyward::*;
 pub use state::*;
 pub use systems::*;
@@ -118,6 +120,10 @@ pub enum Screen {
     Advanced,
     /// KernelSU's modules under `/data/adb/modules`, on and off.
     Modules,
+    /// KernelSU LKM patch of the slots' init_boot.
+    Root,
+    /// The patcher's more options, typed and switched.
+    RootAdvanced,
     Files,
     /// One file, and what can be done with it.
     FileInfo,
@@ -397,6 +403,22 @@ pub enum Action {
     RefreshModules,
     /// Turn the module at this place in the list on or off.
     ToggleModule(usize),
+    /// Open the manager, slot or KMI list over the patcher page.
+    RootPick(RootPick),
+    /// Take the choice at this place in the open list.
+    RootTake(RootPick, usize),
+    /// Close the list open over the patcher page.
+    RootClose,
+    /// Turn one of the patcher's options on or off.
+    RootToggle(RootSwitch),
+    /// Open the patcher's more options.
+    RootAdvanced,
+    /// Type into one of the more options.
+    RootTypeInto(RootField),
+    /// Patch init_boot and write it back.
+    PatchRoot,
+    /// Write the saved stock init_boot back.
+    RestoreRoot,
     /// A control whose work is not wired up yet; touching it says so.
     Unavailable(&'static str),
 }
@@ -607,6 +629,11 @@ pub enum Effect {
     /// Write or take away the `disable` file of the module `id`, telling
     /// how it went with [`App::set_modules`] or [`App::module_failed`].
     SetModule { id: String, enabled: bool },
+    /// Patch the slots' init_boot with the manager's patcher and write it
+    /// back, telling how it goes with [`App::root_ended`].
+    RootPatch { manager: String, options: RootOptions },
+    /// Write the saved stock init_boot back.
+    RootRestore { slot: RootSlot },
     /// Merge the update that waits in the slot the phone runs from,
     /// telling how it goes with [`App::set_update`].
     Merge,

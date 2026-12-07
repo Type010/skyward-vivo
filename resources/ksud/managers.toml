@@ -1,0 +1,4 @@
+[[manager]]
+id = "kernelsu"
+name = "KernelSU"
+ksud = "libksud.so"

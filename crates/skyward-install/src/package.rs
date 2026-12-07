@@ -289,8 +289,17 @@ impl Kind {
                     && agrees(info, "ro.hardware.bbk", identity.hardware.as_deref())
             }
             Kind::Vgc => {
-                agrees(info, "ro.vgc.device.name", identity.vgc_device.as_deref())
-                    && agrees(info, "ro.vgc.cust.name", identity.vgc_cust.as_deref())
+                // The device name carries the customization version before
+                // its first underscore, and a package made for V000 may be
+                // the one a phone customized as V0101 has to take. The
+                // device after that underscore is what has to agree; the
+                // customization is preferred exactly where the package
+                // carries it.
+                let device = match identity.vgc_device.as_deref() {
+                    Some(_) => same_vgc_device(info.get("ro.vgc.device.name"), identity.vgc_device.as_deref()),
+                    None => agrees(info, "ro.vgc.cust.name", identity.vgc_cust.as_deref()),
+                };
+                device
                     && agrees(info, "hardware-device", identity.hardware.as_deref())
                     && matches_version(info, update)
             }
@@ -303,6 +312,29 @@ impl Kind {
 fn agrees(info: &Metadata, key: &str, wanted: Option<&str>) -> bool {
     match (info.get(key), wanted) {
         (Some(found), Some(wanted)) => found == wanted,
+        _ => true,
+    }
+}
+
+/// The device a VGC package is for, without the customization version
+/// before its first underscore: `V0101_PD2254MA` and `V000_PD2254MA` are
+/// both made for `PD2254MA`.
+fn vgc_device(name: &str) -> &str {
+    name.split_once('_').map_or(name, |(_, device)| device)
+}
+
+/// The device a VGC package's file name names, as `vgc_V000_PD2254MA.zip`
+/// does where its own properties leave it out.
+fn vgc_device_from_name(name: &str) -> Option<&str> {
+    let file = name.rsplit('/').next().unwrap_or(name);
+    file.strip_prefix("vgc_").and_then(|name| name.strip_suffix(".zip"))
+}
+
+/// Whether both name the same VGC device, whatever customization version
+/// each carries.
+fn same_vgc_device(found: Option<&str>, wanted: Option<&str>) -> bool {
+    match (found, wanted) {
+        (Some(found), Some(wanted)) => vgc_device(found) == vgc_device(wanted),
         _ => true,
     }
 }
@@ -471,13 +503,26 @@ fn choose<R: Read + Seek>(
         }
     }
     // The name the phone gives its own package is exact; anything else
-    // that claims to be this phone cannot be trusted over it.
+    // that claims to be this phone cannot be trusted over it. A VGC
+    // package named for another customization of the same device is the
+    // next best, and one named for another device is not.
     if let Some(wanted) = kind.identity_name(identity) {
         let key = match kind {
             Kind::Oem => "ro.vivo.oem.name",
             Kind::Vgc => "ro.vgc.device.name",
         };
-        matching.retain(|(_, _, info)| info.get(key) == Some(wanted));
+        let exact = matching.iter().any(|(_, _, info)| info.get(key) == Some(wanted));
+        if exact {
+            matching.retain(|(_, _, info)| info.get(key) == Some(wanted));
+        } else if kind == Kind::Vgc {
+            let device = vgc_device(wanted);
+            matching.retain(|(name, _, info)| {
+                let named = info.get(key).or_else(|| vgc_device_from_name(name));
+                named.is_some_and(|named| vgc_device(named) == device)
+            });
+        } else {
+            matching.clear();
+        }
         if matching.is_empty() {
             bail!(
                 "the phone says its {} package is {wanted}, but the package carries {}",
@@ -898,6 +943,65 @@ METADATA_SIZE=1024
         let Package::Update(update) = identify_selected(Cursor::new(&bytes), select).unwrap() else { panic!("an update package") };
         assert_eq!(update.extras.len(), 1);
         assert_eq!(update.extras[0].name, "oem_zip/vgc_v000.zip");
+    }
+
+    #[test]
+    fn a_vgc_package_for_another_customization_of_the_same_device_is_taken() {
+        let bytes = full_package(
+            &[(
+                "oem_zip/vgc_V000_PD2254MA.zip",
+                "vgc.prop",
+                "ro.vgc.device.name=V000_PD2254MA\nro.vgc.cust.name=V000\n",
+            )],
+            METADATA_TEXT,
+        );
+        let identity = Identity {
+            vgc_device: Some("V0101_PD2254MA".into()),
+            vgc_cust: Some("V0101".into()),
+            ..Identity::default()
+        };
+        let select = Select { oem: None, vgc: None, dynamic: None, identity: Some(&identity) };
+        let Package::Update(update) = identify_selected(Cursor::new(&bytes), select).unwrap() else { panic!("an update package") };
+        assert_eq!(update.extras.len(), 1);
+        assert_eq!(update.extras[0].name, "oem_zip/vgc_V000_PD2254MA.zip");
+    }
+
+    #[test]
+    fn a_vgc_package_that_names_its_device_only_in_its_file_name_is_taken() {
+        let bytes = full_package(
+            &[("oem_zip/vgc_V000_PD2254MA.zip", "vgc.prop", "ro.vgc.cust.name=V000\n")],
+            METADATA_TEXT,
+        );
+        let identity = Identity { vgc_device: Some("V0101_PD2254MA".into()), ..Identity::default() };
+        let select = Select { oem: None, vgc: None, dynamic: None, identity: Some(&identity) };
+        let Package::Update(update) = identify_selected(Cursor::new(&bytes), select).unwrap() else { panic!("an update package") };
+        assert_eq!(update.extras[0].name, "oem_zip/vgc_V000_PD2254MA.zip");
+    }
+
+    #[test]
+    fn the_vgc_customization_the_phone_names_is_preferred() {
+        let bytes = full_package(
+            &[
+                ("oem_zip/vgc_V000_PD2254MA.zip", "vgc.prop", "ro.vgc.device.name=V000_PD2254MA\n"),
+                ("oem_zip/vgc_V0101_PD2254MA.zip", "vgc.prop", "ro.vgc.device.name=V0101_PD2254MA\n"),
+            ],
+            METADATA_TEXT,
+        );
+        let identity = Identity { vgc_device: Some("V0101_PD2254MA".into()), ..Identity::default() };
+        let select = Select { oem: None, vgc: None, dynamic: None, identity: Some(&identity) };
+        let Package::Update(update) = identify_selected(Cursor::new(&bytes), select).unwrap() else { panic!("an update package") };
+        assert_eq!(update.extras[0].name, "oem_zip/vgc_V0101_PD2254MA.zip");
+    }
+
+    #[test]
+    fn a_vgc_package_for_another_device_is_refused() {
+        let bytes = full_package(
+            &[("oem_zip/vgc_V000_PD2255MA.zip", "vgc.prop", "ro.vgc.device.name=V000_PD2255MA\n")],
+            METADATA_TEXT,
+        );
+        let identity = Identity { vgc_device: Some("V0101_PD2254MA".into()), ..Identity::default() };
+        let select = Select { oem: None, vgc: None, dynamic: None, identity: Some(&identity) };
+        assert!(identify_selected(Cursor::new(&bytes), select).is_err());
     }
 
     #[test]

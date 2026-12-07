@@ -584,6 +584,14 @@ impl App {
                 Data::Closed | Data::Failed(_) => self.say(l.pick(texts::toast::OPEN_DATA_FIRST), now),
             },
             Action::ToggleModule(i) => return self.toggle_module(i, now),
+            Action::RootPick(pick) => return self.root_pick(pick, now),
+            Action::RootTake(pick, at) => return self.root_take(pick, at, now),
+            Action::RootClose => return self.root_close(now),
+            Action::RootToggle(switch) => return self.root_toggle(switch, now),
+            Action::RootAdvanced => return self.root_advanced(now),
+            Action::RootTypeInto(field) => return self.root_type(field, now),
+            Action::PatchRoot => return self.patch_root(now),
+            Action::RestoreRoot => return self.restore_root(now),
             Action::Unavailable(text) => self.say(text, now),
         }
         Vec::new()
@@ -601,6 +609,14 @@ impl App {
                 match a.field {
                     Field::Name => &mut a.name,
                     Field::Password => &mut self.state.password,
+                }
+            }
+            Screen::RootAdvanced => {
+                let field = self.state.root.field.expect("the keyboard types only into an open field");
+                match field {
+                    RootField::BlockModules => &mut self.state.root.block_modules,
+                    RootField::SpoofRelease => &mut self.state.root.spoof_release,
+                    RootField::SpoofVersion => &mut self.state.root.spoof_version,
                 }
             }
             s => panic!("{s:?} has no text field"),
@@ -642,6 +658,11 @@ impl App {
                 Screen::Decrypt => {
                     let code = std::mem::take(&mut self.state.code);
                     return self.unlock(code);
+                }
+                Screen::RootAdvanced => {
+                    self.state.root.field = None;
+                    self.refresh();
+                    return Vec::new();
                 }
                 // A name the folder cannot take is turned down here, in
                 // the user's words; an unchanged one leaves the page.

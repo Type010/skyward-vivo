@@ -138,6 +138,13 @@ impl App {
                 self.state.password.clear();
             }
             Screen::WlanNetwork => self.state.details = None,
+            // A list open over the patcher page closes first.
+            Screen::Root => {
+                if self.state.root.pick.take().is_some() {
+                    self.refresh();
+                    return fx;
+                }
+            }
             // A list open over the page closes first.
             Screen::WlanAdd => {
                 if let Some(a) = self.state.adding.as_mut().filter(|a| a.choosing) {

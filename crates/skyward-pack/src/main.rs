@@ -69,6 +69,12 @@ enum Cmd {
         /// The monospaced typeface's licence, which goes with it.
         #[arg(long)]
         mono_license: PathBuf,
+        /// The managers the recovery carries, each with its patcher and app.
+        #[arg(long)]
+        managers: Option<PathBuf>,
+        /// One arm64 libksud.so, with no manager app.
+        #[arg(long)]
+        ksud: Option<PathBuf>,
         #[arg(long)]
         out: PathBuf,
     },
@@ -140,6 +146,8 @@ fn main() -> Result<()> {
             font,
             mono,
             mono_license,
+            managers,
+            ksud,
             out,
         } => {
             let size = partition_size(&stock)?;
@@ -176,6 +184,7 @@ fn main() -> Result<()> {
             rd.add(paths::FONT, 0o644, read(&font)?)?;
             rd.add(paths::MONO, 0o644, read(&mono)?)?;
             rd.add(paths::MONO_LICENSE, 0o644, read(&mono_license)?)?;
+            add_managers(&mut rd, managers.as_deref(), ksud.as_deref())?;
             // A stock ramdisk may run logd without any scheduling profiles,
             // and logd stops as soon as it cannot find the one it asks for.
             if rd.find(paths::TASK_PROFILES).is_none() {
@@ -326,6 +335,106 @@ fn take_block_recovery(stock: &skyward_config::Stock, out: &Path) -> Result<()> 
         bytes.len()
     );
     Ok(())
+}
+
+/// The arm64 `libksud.so` a manager carries.
+fn ksud(path: &Path) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+    ensure!(is_arm64_elf(&bytes), "{} is not an arm64 ELF", path.display());
+    Ok(bytes)
+}
+
+/// The boot-patch arguments a manager's patcher answers, by the names the
+/// pages know them by.
+const MANAGER_FEATURES: [(&str, &[u8]); 6] = [
+    ("allow-shell", b"allow-shell"),
+    ("enable-adbd", b"enable-adbd"),
+    ("block-module", b"block-module"),
+    ("spoof-release", b"spoof-release"),
+    ("spoof-version", b"spoof-version"),
+    ("partition", b"target partition override"),
+];
+
+fn manager_features(patcher: &[u8]) -> Vec<String> {
+    MANAGER_FEATURES
+        .iter()
+        .filter(|(_, flag)| contains(patcher, flag))
+        .map(|(name, _)| (*name).to_string())
+        .collect()
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
+}
+
+/// Put each manager's patcher and optional app into the ramdisk, and the
+/// list the pages read them from.
+fn add_managers(rd: &mut Ramdisk, manifest: Option<&Path>, single: Option<&Path>) -> Result<()> {
+    ensure!(manifest.is_none() || single.is_none(), "give --managers or --ksud, not both");
+    let mut build = match manifest {
+        Some(path) => skyward_config::managers::Managers::load(path)?,
+        None => skyward_config::managers::Managers::default(),
+    };
+    if let Some(path) = single {
+        build.list.push(skyward_config::managers::Manager {
+            id: "kernelsu".into(),
+            name: "KernelSU".into(),
+            version: None,
+            ksud: path.display().to_string(),
+            features: Vec::new(),
+        });
+    }
+    if build.list.is_empty() {
+        return Ok(());
+    }
+    let base = manifest.and_then(Path::parent).unwrap_or_else(|| Path::new("."));
+    let mut runtime = skyward_config::managers::Managers::default();
+    let mut ids = std::collections::BTreeSet::new();
+    for manager in build.list {
+        let skyward_config::managers::Manager { id, name, version, ksud: patcher_at, .. } = manager;
+        ensure!(manager_id(&id), "manager id {id:?} is not a safe name");
+        ensure!(ids.insert(id.clone()), "manager id {id:?} is given more than once");
+        ensure!(
+            !name.trim().is_empty() && !name.contains('|') && !name.contains('\n') && !name.contains('\r'),
+            "manager {id:?} has no usable name"
+        );
+        let patcher = ksud(&resolve(base, Path::new(&patcher_at)))?;
+        let features = manager_features(&patcher);
+        let ksud_at = format!("{}/{id}/ksud", paths::MANAGERS_DIR);
+        rd.add(&ksud_at, 0o755, patcher)?;
+        runtime.list.push(skyward_config::managers::Manager {
+            id,
+            name,
+            version,
+            ksud: ksud_at,
+            features,
+        });
+    }
+    let text = toml::to_string(&runtime).context("write the managers the recovery carries")?;
+    rd.add(paths::MANAGERS, 0o644, text.into_bytes())?;
+    Ok(())
+}
+
+fn manager_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+fn resolve(base: &Path, path: &Path) -> PathBuf {
+    match path.is_absolute() {
+        true => path.to_path_buf(),
+        false => base.join(path),
+    }
+}
+
+/// Whether `bytes` is a 64-bit little-endian ELF for AArch64.
+fn is_arm64_elf(bytes: &[u8]) -> bool {
+    bytes.len() >= 64
+        && &bytes[..4] == b"\x7fELF"
+        && bytes[4] == 2
+        && bytes[5] == 1
+        && u16::from_le_bytes([bytes[18], bytes[19]]) == 0xb7
 }
 
 /// The size of the partition `stock` fills: all of it, as the phone and a
@@ -595,5 +704,107 @@ ro.vendor.build.security_patch=2026-10-01\nro.vendor.build.security_patch_level=
         assert_eq!(out, b"a=1\n");
         let kept = without(b"a=1\nb=2", &BUILD_VERSION);
         assert_eq!(kept, b"a=1\nb=2");
+    }
+
+    fn arm64_elf() -> Vec<u8> {
+        let mut bytes = vec![0u8; 64];
+        bytes[..4].copy_from_slice(b"\x7fELF");
+        bytes[4] = 2;
+        bytes[5] = 1;
+        bytes[18..20].copy_from_slice(&0xb7u16.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn an_arm64_patcher_is_taken_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("libksud.so");
+        let elf = arm64_elf();
+        std::fs::write(&path, &elf).unwrap();
+        assert_eq!(ksud(&path).unwrap(), elf);
+    }
+
+    #[test]
+    fn a_patcher_that_is_not_an_arm64_elf_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("libksud.so");
+        std::fs::write(&path, b"plain text").unwrap();
+        assert!(ksud(&path).is_err());
+    }
+
+    fn patcher_elf() -> Vec<u8> {
+        let mut bytes = arm64_elf();
+        bytes.extend_from_slice(b"\0allow-shell\0enable-adbd\0block-module\0target partition override\0");
+        bytes
+    }
+
+    fn empty_ramdisk() -> Ramdisk {
+        Ramdisk { entries: Vec::new() }
+    }
+
+    #[test]
+    fn managers_are_laid_out_with_the_flags_their_patchers_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let patcher = dir.path().join("libksud.so");
+        std::fs::write(&patcher, patcher_elf()).unwrap();
+        let manifest = dir.path().join("managers.toml");
+        std::fs::write(
+            &manifest,
+            "[[manager]]\nid = \"kernelsu\"\nname = \"KernelSU\"\nversion = \"3.3.1\"\nksud = \"libksud.so\"\n",
+        )
+        .unwrap();
+        let mut rd = empty_ramdisk();
+        add_managers(&mut rd, Some(&manifest), None).unwrap();
+        let entry = rd.find("skyward/managers/kernelsu/ksud").unwrap();
+        assert_eq!(entry.mode & 0o777, 0o755);
+        assert_eq!(entry.data, patcher_elf());
+        let text = std::str::from_utf8(&rd.find(paths::MANAGERS).unwrap().data).unwrap();
+        let managers = skyward_config::managers::Managers::parse(text).unwrap();
+        let manager = &managers.list[0];
+        assert_eq!(manager.ksud, "skyward/managers/kernelsu/ksud");
+        assert_eq!(manager.version.as_deref(), Some("3.3.1"));
+        assert!(manager.supports("allow-shell") && manager.supports("partition"));
+        assert!(!manager.supports("spoof-release"));
+    }
+
+    #[test]
+    fn an_unsafe_or_repeated_manager_id_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("libksud.so"), patcher_elf()).unwrap();
+        let manifest = dir.path().join("managers.toml");
+        std::fs::write(
+            &manifest,
+            "[[manager]]\nid = \"../evil\"\nname = \"Bad\"\nksud = \"libksud.so\"\n",
+        )
+        .unwrap();
+        assert!(add_managers(&mut empty_ramdisk(), Some(&manifest), None).is_err());
+        std::fs::write(
+            &manifest,
+            "[[manager]]\nid = \"same\"\nname = \"One\"\nksud = \"libksud.so\"\n\
+             [[manager]]\nid = \"same\"\nname = \"Two\"\nksud = \"libksud.so\"\n",
+        )
+        .unwrap();
+        assert!(add_managers(&mut empty_ramdisk(), Some(&manifest), None).is_err());
+    }
+
+    #[test]
+    fn a_manifest_and_a_single_patcher_are_not_given_together() {
+        assert!(add_managers(&mut empty_ramdisk(), Some(Path::new("m.toml")), Some(Path::new("k"))).is_err());
+    }
+
+    #[test]
+    fn only_a_64_bit_little_endian_aarch64_elf_is_accepted() {
+        let elf = arm64_elf();
+        assert!(is_arm64_elf(&elf));
+        let mut other = elf.clone();
+        other[4] = 1;
+        assert!(!is_arm64_elf(&other), "a 32-bit ELF is not accepted");
+        let mut other = elf.clone();
+        other[5] = 2;
+        assert!(!is_arm64_elf(&other), "a big-endian ELF is not accepted");
+        let mut other = elf.clone();
+        other[18..20].copy_from_slice(&0x3eu16.to_le_bytes());
+        assert!(!is_arm64_elf(&other), "another machine is not accepted");
+        assert!(!is_arm64_elf(b"\x7fELF"));
     }
 }

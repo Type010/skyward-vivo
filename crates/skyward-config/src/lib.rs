@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -21,6 +21,11 @@ pub mod ramdisk {
     /// which Skyward puts in that system's init_boot image: linked
     /// statically, since it runs before any system's libraries are there.
     pub const SYSTEM_INIT: &str = "skyward/system-init";
+    /// The patchers the recovery carries and the manager apps they belong
+    /// to, as the packer writes them.
+    pub const MANAGERS: &str = "skyward/managers.toml";
+    /// The folder each manager's patcher and app sit in.
+    pub const MANAGERS_DIR: &str = "skyward/managers";
     /// The commands install scripts written for other recoveries run that
     /// Skyward answers itself: 7za, avbctl, resetprop and zstd, which a
     /// stock recovery does not carry, and unzip, whose stock version holds
@@ -43,6 +48,49 @@ pub mod ramdisk {
     /// Whether the running root is Skyward's recovery ramdisk.
     pub fn in_recovery() -> bool {
         std::path::Path::new("/").join(CONFIG).exists()
+    }
+}
+
+/// The patchers a recovery carries, each with the manager app it belongs
+/// to, as the packer writes them into the ramdisk.
+pub mod managers {
+    use super::*;
+
+    #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+    pub struct Manager {
+        pub id: String,
+        pub name: String,
+        #[serde(default)]
+        pub version: Option<String>,
+        /// The patcher, a KernelSU-compatible `ksud`.
+        pub ksud: String,
+        /// The `boot-patch` arguments the patcher answers.
+        #[serde(default)]
+        pub features: Vec<String>,
+    }
+
+    impl Manager {
+        pub fn supports(&self, feature: &str) -> bool {
+            self.features.iter().any(|known| known == feature)
+        }
+    }
+
+    #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+    pub struct Managers {
+        #[serde(default, rename = "manager")]
+        pub list: Vec<Manager>,
+    }
+
+    impl Managers {
+        pub fn load(path: impl AsRef<Path>) -> Result<Self> {
+            let path = path.as_ref();
+            let text = std::fs::read_to_string(path).with_context(|| format!("read managers {}", path.display()))?;
+            Self::parse(&text)
+        }
+
+        pub fn parse(text: &str) -> Result<Self> {
+            toml::from_str(text).context("parse managers")
+        }
     }
 }
 
@@ -1172,5 +1220,41 @@ mod tests {
             "a phone has each file unless it is said it may not"
         );
         assert!(file("{ name = \"wlan/mac.bin\", partition = \"persist\", path = \"kiwi/mac.bin\", optional = true }").optional);
+    }
+
+    #[test]
+    fn managers_name_the_patcher_they_bring() {
+        let text = "\
+[[manager]]
+id = \"kernelsu\"
+name = \"KernelSU\"
+version = \"3.3.1\"
+ksud = \"skyward/managers/kernelsu/ksud\"
+features = [\"allow-shell\", \"enable-adbd\"]
+";
+        let managers = managers::Managers::parse(text).unwrap();
+        let manager = &managers.list[0];
+        assert_eq!((manager.id.as_str(), manager.name.as_str()), ("kernelsu", "KernelSU"));
+        assert_eq!(manager.version.as_deref(), Some("3.3.1"));
+        assert_eq!(manager.ksud, "skyward/managers/kernelsu/ksud");
+        assert!(manager.supports("allow-shell"));
+        assert!(!manager.supports("spoof-release"));
+        let round_trip = toml::to_string(&managers).unwrap();
+        assert_eq!(managers::Managers::parse(&round_trip).unwrap(), managers);
+    }
+
+    #[test]
+    fn a_manager_that_spoofs_the_kernel_says_so() {
+        let text = "\
+[[manager]]
+id = \"sukisu\"
+name = \"SukiSU\"
+ksud = \"skyward/managers/sukisu/ksud\"
+features = [\"spoof-release\", \"spoof-version\"]
+";
+        let managers = managers::Managers::parse(text).unwrap();
+        let manager = &managers.list[0];
+        assert_eq!(manager.version, None);
+        assert!(manager.supports("spoof-version"));
     }
 }

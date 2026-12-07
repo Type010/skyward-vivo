@@ -200,6 +200,8 @@ pub struct State {
     pub module_busy: Option<String>,
     /// Why the last module switch could not be written.
     pub module_error: Option<String>,
+    /// The KernelSU-family patcher page.
+    pub root: RootState,
     /// How fast data went over the network joined in the last second.
     pub traffic: Traffic,
 }
@@ -293,6 +295,7 @@ impl Default for State {
             modules: KernelSuModules::Unread,
             module_busy: None,
             module_error: None,
+            root: RootState::default(),
             traffic: Traffic::default(),
         }
     }

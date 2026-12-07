@@ -12,8 +12,8 @@ use skyward_systems::{Named, Other, Overview, Who};
 use skyward_ui::app::{
     Action, Adding, App, Asked, BackupAt, BackupEnd, BackupEntry, BackupJob, BackupRefusal, Choice, Clip, Damage, Data,
     EraseStop, Field, FileKind, FileOp, FileRow, FileTask, FsAction, FsRow, Held, Install, ItemEnd, JobEnd, Key, Keys,
-    MountFailure, MountRow, Part, PartKind, PartStop, Pick, Place, Region, Screen, SkywardEnd, SkywardJob, SkywardStage, Source, State,
-    SystemChoice, SystemsWork, TermEnd, Touch, UsbDrive, UsbLink, SCREEN_OFF, listed,
+    ManagerInfo, MountFailure, MountRow, Part, PartKind, PartStop, Pick, Place, Region, RootPick, Screen, SkywardEnd, SkywardJob,
+    SkywardStage, Source, State, SystemChoice, SystemsWork, TermEnd, Touch, UsbDrive, UsbLink, SCREEN_OFF, listed,
 };
 use skyward_ui::canvas::Drawn;
 use skyward_ui::widgets::{self, Bar, Bolt, Cap, Layer};
@@ -437,7 +437,31 @@ fn main() -> Result<()> {
     let adding = |app: &mut App, name: &str, security: Security, field: Field, choosing: bool| {
         app.state.adding = Some(Adding { name: name.into(), security, field, choosing });
     };
-    let pages: [PageShot; 175] = [
+    fn root_managers(app: &mut App) {
+        app.set_root_managers(vec![
+            ManagerInfo {
+                id: "kernelsu".into(),
+                name: "KernelSU".into(),
+                version: Some("3.3.1".into()),
+                features: vec!["allow-shell".into(), "enable-adbd".into(), "block-module".into(), "partition".into()],
+            },
+            ManagerInfo {
+                id: "sukisu".into(),
+                name: "SukiSU".into(),
+                version: Some("4.3.0".into()),
+                features: vec![
+                    "allow-shell".into(),
+                    "enable-adbd".into(),
+                    "block-module".into(),
+                    "spoof-release".into(),
+                    "spoof-version".into(),
+                    "partition".into(),
+                ],
+            },
+        ]);
+    }
+
+    let pages: [PageShot; 177] = [
         ("11-install-light-locked", Screen::Install, false, &|app| {
             app.state.data = Data::Locked { user: 0, keys: Keys::Digits, checking: false };
         }),
@@ -1003,6 +1027,19 @@ fn main() -> Result<()> {
         ("99-erase-dark-locked", Screen::Erase, true, &|app| {
             app.erase_started(false, false, vec![Part::AppData, Part::AppCaches]);
             app.erase_ended(Err(EraseStop::Locked(vec![0, 999])), 0);
+        }),
+        ("99-root-light", Screen::Root, false, &|app| {
+            root_managers(app);
+            app.state.root.pick = Some(RootPick::Manager);
+        }),
+        ("99-root-more-light", Screen::RootAdvanced, false, &|app| {
+            root_managers(app);
+            app.state.root.manager = 1;
+            app.state.root.allow_shell = true;
+            app.state.root.spoof = true;
+            app.state.root.block_modules = "oplus_secure_guard".into();
+            app.state.root.spoof_release = "5.15.149-android13-8".into();
+            app.state.root.spoof_version = "#1 SMP PREEMPT".into();
         }),
     ];
     for (name, screen, dark, set) in pages {
