@@ -347,11 +347,6 @@ fn newer_than_installed(installed: Option<&str>, patch: &skyward_net::vivo_ota::
 
 /// What the advanced page says beside its system update entry: where an
 /// update the system installed stands.
-fn update_value(cx: &Ctx) -> &'static str {
-    let (s, l) = (cx.state, cx.state.lang);
-    fmt::update_value(l, &s.update)
-}
-
 /// Preferences, opening with the stock「显示与亮度」theme previews.
 pub fn settings(cx: &Ctx) -> Frame {
     let (t, f, s, l) = (cx.t, cx.f, cx.state, cx.state.lang);
@@ -1943,8 +1938,6 @@ pub fn advanced(cx: &Ctx) -> Frame {
         rows.push(Row::new(root_word(l)).icon(RED, Icon::Shield));
         actions.push(Action::Open(Screen::Root));
     }
-    rows.push(Row::new(l.pick(texts::page::UPDATE)).icon(GREEN, Icon::Layers).trail(Trail::Value(update_value(cx))));
-    actions.push(Action::Open(Screen::Update));
     let tools = widgets::list(&mut c, t, f, top, &rows);
     let out = hits(&tools.rows, &actions);
     Frame::new(t, c, out, l.pick(texts::page::ADVANCED), top)
